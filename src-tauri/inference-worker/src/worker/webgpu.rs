@@ -122,10 +122,13 @@ impl Backend {
             }
             let dev = selected.ok_or(GpuCompatibility::AdapterUnavailable)?;
             let mut options = vec![(format!("{PROVIDER}.adapterIndex"), index.to_string())];
-            if let Some(backend) = &self.dawn_backend {
+            if let Some(backend) = self.dawn_backend.as_deref().filter(|b| *b != "Metal") {
                 // Use the platform's qualified native backend. The Windows
                 // pack has no preview Agility SDK and uses system D3D12.
-                options.push((format!("{PROVIDER}.dawnBackendType"), backend.clone()));
+                // ORT 1.24 only accepts "D3D12"/"Vulkan" here ("Invalid Dawn
+                // backend type: Metal"); on macOS Metal is Dawn's default, so
+                // the option is omitted (Mac-Splat).
+                options.push((format!("{PROVIDER}.dawnBackendType"), backend.to_owned()));
             }
             let builder = builder
                 .with_devices([dev], Some(&options))

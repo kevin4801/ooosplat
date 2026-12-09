@@ -18,7 +18,7 @@ class InferenceBundleTests(unittest.TestCase):
         for target, policy in bundle.NATIVE.items():
             _, files = bundle.native_names(target)
             self.assertFalse(any("pybind" in n.lower() or "d3d12core" in n.lower() or "sdklayers" in n.lower() for n in files))
-            self.assertEqual(policy["autoBind"], target.startswith("windows-"))
+            self.assertEqual(policy["autoBind"], target.startswith(("windows-", "macos-")))
 
     def test_sample_image_and_path_checks(self):
         with tempfile.TemporaryDirectory() as temporary:

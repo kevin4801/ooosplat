@@ -47,7 +47,9 @@ NATIVE = {
     "macos-aarch64": {
         "runtime": ["onnxruntime/capi/libonnxruntime.1.24.4.dylib"],
         "webgpu": ["onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.dylib"],
-        "backend": "Metal", "autoBind": False,
+        # Mac-Splat: Dawn/Metal validated on Apple M5 (1.8x vs CPU, equivalent maps);
+        # the app still qualifies the adapter per run and falls back to CPU.
+        "backend": "Metal", "autoBind": True,
     },
 }
 CRT_FILES = ("concrt140.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
