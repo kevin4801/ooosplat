@@ -1,0 +1,99 @@
+# Mac-Splat — implementation progress
+
+Unofficial, modified fork of OOOSplat 0.9.0 (Apache-2.0, ooolabdev). Working branch `macsplat/work`, based on upstream commit `978dc13`.
+Plan: `../next-session-plan/` (outside this repo). Benchmarks: `../next-session-plan/benchmarks/`.
+
+Statuses: NOT STARTED · IN PROGRESS · PASS · FAIL · BLOCKED · NOT VERIFIED
+
+## Decisions (user, 2026-12-09)
+- Bundle id `studio.ooo.splat` is kept for now. Only the names users see get rebranded; any migration is a later, separate change.
+- Telemetry and diagnostics endpoints will be disabled during the rebrand (both currently point to `https://www.ooolab.cn/api/telemetry/event`).
+- Icon: a self-generated placeholder "MS" icon. The trademark policy does not allow reusing the OOOSplat logo or icons.
+- Session 1 scope: repository audit and COLMAP tuning. The rebrand is deferred.
+
+## Tasks
+| ID | Task | Status | Files Changed | Tests | Result |
+|---|---|---|---|---|---|
+| 001 | Repository audit (COLMAP path) | IN PROGRESS | — | — | See "Audit notes" |
+| 002 | Baseline testing | IN PROGRESS | — | see below | E2E baseline run done in official app (2 h 40 m); unit tests pending |
+| 003 | Rebranding: application UI | NOT STARTED | | | deferred (user) |
+| 004 | Rebranding: metadata | NOT STARTED | | | |
+| 005 | Rebranding: documentation | NOT STARTED | | | |
+| 006 | Backward compatibility | NOT STARTED | | | |
+| 007 | COLMAP CPU optimisation | PASS (offline) | Cargo.toml, ba_policy.rs, colmap.rs, sfm_native_replay.rs, tasks/tests.rs | cargo test --lib: 1212 pass / 0 fail / 62 ignored | OPT-001 v6: mapper −38%. Rejected: global_mapper (3.2× slower), 4 threads (+21%), ITERATIVE_SCHUR (aborted). Full-pipeline check NOT VERIFIED |
+| 008 | COLMAP Metal investigation | IN PROGRESS | — | — | Desk review of byplay-io/colmap-metal done (see below); build and quality test NOT VERIFIED |
+| 009 | COLMAP Metal implementation | NOT STARTED | | | |
+| 010 | Brush Metal optimisation | NOT STARTED | | | blocked until COLMAP signed off |
+| 011 | Unified memory optimisation | NOT STARTED | | | |
+| 012 | FFmpeg optimisation | NOT STARTED | | | |
+| 013 | Intelligent frame selection | NOT STARTED | | | |
+| 014 | Hardware detection | NOT STARTED | | | |
+| 015 | Regression testing | NOT STARTED | | | |
+| 016 | Benchmark comparison | NOT STARTED | | | |
+| 017 | Final packaging verification | NOT STARTED | | | |
+| 018 | Headless agent mode (Phase 8) | NOT STARTED | | | after rebrand + optimisation |
+| 019 | Geometry: MoGe-2 on Metal (WebGPU) | PASS (offline) | inference-worker/src/worker/webgpu.rs, scripts/inference-bundle.py, scripts/test_inference_bundle.py | worker crate 18 pass; bundle policy tests 3 pass; 20-frame CPU vs GPU | OPT-002: 1.8×/image, equivalent maps; macOS autoBind on. Bundle rebuild + full-pipeline run NOT VERIFIED |
+
+## Audit notes (verified by reading code/logs)
+- User data does **not** live under the bundle id. Projects are in `~/Documents/SplatStudio/Projects/` and app state is in
+  `~/Library/Application Support/SplatStudio/` (`src-tauri/src/project/catalog.rs:337,353`). Changing the bundle id would mostly
+  affect WebView storage and Tauri plugin paths, not projects. That still needs checking before any id change.
+- Bundled COLMAP: 4.2.1 (commit bd1fcf6), built "without GPU support". It links Accelerate and libomp. It ships `mapper`,
+  `global_mapper`, `hierarchical_mapper`, `pose_prior_mapper` and `vocab_tree_matcher`.
+- Baseline COLMAP calls (from the project's `logs/colmap.log`):
+  - `feature_extractor`: SIMPLE_RADIAL, single camera, `use_gpu 0`, `max_image_size 1600`, `max_num_features 8192`.
+  - `sequential_matcher`: `overlap 10`, loop detection (period 10, 50 images, faiss vocab tree), `use_gpu 0`.
+  - `mapper`: `ba_global_{frames,points}_ratio 1.30`, Ceres local and global BA.
+- The mapper's BA schedule is a **persisted, versioned policy** (`src-tauri/src/pipeline/ba_policy.rs`, Cargo features `sfm-ba-*`;
+  the shipping default is v5). Saved tasks replay with the version they were created with. Any mapper change must be a **new
+  policy version** so that old projects reproduce exactly.
+
+## Mapper profile (macOS `sample`, 30 s during the M0 replay's global BA, 2026-12-09)
+- Ceres SPARSE_SCHUR. Building the Schur complement dominates: `SchurEliminator<2,3,-1>::ChunkOuterProduct` had ~33.5k
+  samples, against ~2.4k for residual and Jacobian evaluation and ~1.7k for diagonal/gradient.
+- Lock contention is heavy: `psynch_mutexwait` ~17k, lock/unlock ~10k, and `BlockRandomAccessSparseMatrix::GetCell` ~5k
+  (per-cell mutexes).
+- The F-block size is dynamic (`-1`), so Ceres's fixed-size template fast paths are not used.
+- COLMAP picks SPARSE_SCHUR because 904 images is below `max_num_images_direct_sparse_cpu_solver` (default 1000). That
+  threshold is **not exposed** on the `mapper` CLI, so trying ITERATIVE_SCHUR needs a source build or a small patch.
+- The binary contains ACCELERATE_SPARSE, SUITE_SPARSE and EIGEN_SPARSE paths. Which one factorises the reduced camera
+  system is NOT VERIFIED. The factorisation did not show up as a hotspot.
+- Implication for Metal BA: the expensive part, Schur complement assembly, is massively parallel small dense work and a
+  good GPU fit. But Metal has **no fp64**, and Ceres is fp64 throughout; Ceres's CUDA backend only moves the linear algebra.
+  A Metal BA would be a custom fp32/mixed-precision solver (implicit-Schur PCG on GPU, fp64 refinement on CPU).
+
+## Geometry: MoGe-2 runs on the CPU on macOS, by policy (verified 2026-12-09 from the baseline project)
+- The baseline request `work/geometry-inference/request-*.json` has `"device": {"kind": "cpu"}`. The project state records
+  `brushTraining.geometry.reason = platform_gpu_not_validated`.
+- Cause: `scripts/inference-bundle.py:47-51` ships the macOS WebGPU plugin (Dawn, `dawnBackend: Metal`,
+  `libonnxruntime_providers_webgpu.dylib`) with `autoBind: False`. Only Windows (D3D12) has `autoBind: True`.
+  `src-tauri/src/pipeline/geometry_supervision.rs:1026-1030` then picks CPU on purpose ("deliberately CPU-only platform
+  policy").
+- So `Device::Cpu` means the plain ONNX Runtime CPU execution provider (`inference-worker/src/worker.rs:98`): no Metal,
+  no Core ML. The baseline was ~1.2–1.3 s/image steady state and 1,572 s for 904 views.
+- Free-space maps and votes also ran on the CPU (`backend=cpu reason=adapter_unconfirmed` in `logs/geometry.log`): 54 s
+  plus 12 s.
+- Next step (task 011/geometry): run the bundled worker on a few baseline frames with `device: webgpu` (Dawn/Metal) against
+  CPU. Measure time per image, and check that the depth and normal maps match within tolerance. If they do, enable
+  `autoBind` for macOS through the existing adapter-qualification path, which keeps the CPU fallback.
+
+## 008 — byplay-io/colmap-metal desk review (2026-12-09, from reading the code only, nothing built)
+- A single commit on top of upstream COLMAP `47f9196` (2026-04-02). That base is **199 commits older** than the bundled
+  4.2.1 (`bd1fcf6`), so it would need rebasing. The diff is small: `sift.cc` (+107), CMake files, and vendored SIFTMetal
+  (MIT, by Luke Van In).
+- It accelerates **SIFT extraction only**. Matching stays on the CPU (FAISS). The mapper and bundle adjustment are unchanged.
+- It passes the main SIFT options through (`max_num_features`, octaves, peak/edge thresholds, upright) and supports L2 or
+  L1-root normalisation. Features come from a different SIFT implementation than VLFeat, so keypoints and descriptors will
+  differ.
+- Upper bound on the benefit for our baseline: feature extraction is 209 s of 9,630 s (2.2%). The README's ~6× speedup
+  (estimate, not ours) would save about 170 s, or ~1.8% of the total. The ~11 GB to ~150 MB peak-RAM claim matters for
+  unified memory.
+- Risks:
+  - Mixing Metal and CPU descriptors in one database. The app re-extracts incrementally for reshoots and added inputs, so
+    this would need a persisted, versioned feature policy, like the BA policy.
+  - An unmaintained fork (11 stars, no activity since April).
+  - Registration quality is unverified.
+- Verdict: **worth one time-boxed experiment, not a priority.** Build the fork in `bench-work/` and re-extract the 904
+  baseline frames. Then run the same matcher and mapper and compare registered images, points, reprojection error and
+  poses against the baseline. Adopt it only if quality matches; if adopted, rebase onto `bd1fcf6`, put it behind a new
+  feature-policy version, and keep the CPU fallback. The mapper (2,080 s) and matching (553 s) are much bigger targets.
