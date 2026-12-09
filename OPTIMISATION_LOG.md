@@ -24,9 +24,10 @@ Geometry preparation 1,706 s, Brush training 4,910 s. Source: `../next-session-p
   `../next-session-plan/benchmarks/2026-12-09_02_colmap_mapper_variants.md`.
 - **Known limitations:**
   - Measured on one scene only (indoor/architectural 4K video).
-  - Downstream Brush quality with these poses is NOT VERIFIED (needs a full source-build run).
-  - The end-to-end saving of ~761 s is an estimate from this stage alone.
-- **Decision:** KEEP, pending the full-pipeline run.
+  - Downstream Brush image quality with these poses is NOT VERIFIED (no side-by-side render yet).
+- **Full pipeline (measured, benchmark #05):** mapper 2,080 → 1,292 s (−38%), COLMAP total 2,903 → 2,061 s; 904/904
+  registered, 221,359 points, pose difference from the baseline 0.050° mean / 0.0025 centre.
+- **Decision:** KEEP.
 
 ## Rejected — `global_mapper` (GLOMAP) instead of the incremental mapper
 6,302 s against 1,985 s (3.2× slower) and a 17 GB peak footprint on this 904-frame sequential graph. Poses are similar
@@ -44,10 +45,17 @@ Geometry preparation 1,706 s, Brush training 4,910 s. Source: `../next-session-p
 - **Benchmark (measured, 20 frames):** 1.85 → 1.02 s/image (1.8×), peak RSS 6.1 → 0.96 GB, CPU time 167 s → 2 s.
   Depth and normals are equivalent (below 16-bit quantisation; normals 0.004°). Details:
   `../next-session-plan/benchmarks/2026-12-09_03_moge_cpu_vs_metal.md`.
-- **Step 2 (pending):** set `autoBind: True` for `macos-aarch64` in `scripts/inference-bundle.py`, rebuild the inference
-  bundle and run the full pipeline. The app's existing `qualify_bundled_adapter` probe keeps the CPU fallback.
-- **Decision:** KEEP the worker fix. Turn on auto-bind after the full-pipeline run.
+- **Step 2 (done, commit `e6b6a48`):** `autoBind: True` for `macos-aarch64` in `scripts/inference-bundle.py`. The app's
+  existing `qualify_bundled_adapter` probe keeps the CPU fallback.
+- **Full pipeline (measured, benchmark #05):** `backendVerified` WebGPU on Apple M5. MoGe 1,572 → 627 s (2.5×); geometry
+  total 1,706 → 714 s (−58%). Free-space (53 s) and votes (10 s) still run on the CPU (`adapter_unconfirmed`).
+- **Decision:** KEEP.
 
 ## Rejected — mapper thread count (4) and ITERATIVE_SCHUR global BA
 On top of v6: 4 threads took 1,481 s against 1,224 s (+21%). ITERATIVE_SCHUR (dev build patch) was aborted after 55 min
 at 641/904 images. The dev source build matches the official build within 4% (1,277 s). See benchmark #04.
+
+## Full-pipeline result (benchmark #05, source `38706cb`)
+Total 9,629.9 → 7,400.6 s (−23%, `elapsedMs`). COLMAP −842 s and geometry −992 s. Brush is **not comparable**: upstream
+commit `978dc13` (after 0.9.0) changed the splat budget to v3 (k 0.3, cap 1M), giving 841,726 splats instead of 1,124,504.
+A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forced) is needed before Brush work.

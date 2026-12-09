@@ -20,7 +20,7 @@ Statuses: NOT STARTED · IN PROGRESS · PASS · FAIL · BLOCKED · NOT VERIFIED
 | 004 | Rebranding: metadata | NOT STARTED | | | |
 | 005 | Rebranding: documentation | NOT STARTED | | | |
 | 006 | Backward compatibility | NOT STARTED | | | |
-| 007 | COLMAP CPU optimisation | PASS (offline) | Cargo.toml, ba_policy.rs, colmap.rs, sfm_native_replay.rs, tasks/tests.rs | cargo test --lib: 1212 pass / 0 fail / 62 ignored | OPT-001 v6: mapper −38%. Rejected: global_mapper (3.2× slower), 4 threads (+21%), ITERATIVE_SCHUR (aborted). Full-pipeline check NOT VERIFIED |
+| 007 | COLMAP CPU optimisation | PASS | Cargo.toml, ba_policy.rs, colmap.rs, sfm_native_replay.rs, tasks/tests.rs | cargo test --lib: 1212 pass / 0 fail / 62 ignored | OPT-001 v6: mapper −38%. Rejected: global_mapper (3.2× slower), 4 threads (+21%), ITERATIVE_SCHUR (aborted). Full pipeline PASS (#05): mapper 1,292 s, 904/904, 0.050° vs baseline |
 | 008 | COLMAP Metal investigation | IN PROGRESS | — | — | Desk review of byplay-io/colmap-metal done (see below); build and quality test NOT VERIFIED |
 | 009 | COLMAP Metal implementation | NOT STARTED | | | |
 | 010 | Brush Metal optimisation | NOT STARTED | | | blocked until COLMAP signed off |
@@ -29,10 +29,10 @@ Statuses: NOT STARTED · IN PROGRESS · PASS · FAIL · BLOCKED · NOT VERIFIED
 | 013 | Intelligent frame selection | NOT STARTED | | | |
 | 014 | Hardware detection | NOT STARTED | | | |
 | 015 | Regression testing | NOT STARTED | | | |
-| 016 | Benchmark comparison | NOT STARTED | | | |
+| 016 | Benchmark comparison | IN PROGRESS | — | E2E #05 | Total −23% (9,630 → 7,401 s). Brush not comparable (upstream splat budget v3); fair Brush baseline pending |
 | 017 | Final packaging verification | NOT STARTED | | | |
 | 018 | Headless agent mode (Phase 8) | NOT STARTED | | | after rebrand + optimisation |
-| 019 | Geometry: MoGe-2 on Metal (WebGPU) | PASS (offline) | inference-worker/src/worker/webgpu.rs, scripts/inference-bundle.py, scripts/test_inference_bundle.py | worker crate 18 pass; bundle policy tests 3 pass; 20-frame CPU vs GPU | OPT-002: 1.8×/image, equivalent maps; macOS autoBind on. Bundle rebuild + full-pipeline run NOT VERIFIED |
+| 019 | Geometry: MoGe-2 on Metal (WebGPU) | PASS | inference-worker/src/worker/webgpu.rs, scripts/inference-bundle.py, scripts/test_inference_bundle.py | worker crate 18 pass; bundle policy tests 3 pass; 20-frame CPU vs GPU | OPT-002: 1.8×/image, equivalent maps; macOS autoBind on. Full pipeline PASS (#05): MoGe 627 s on WebGPU (was 1,572 s CPU) |
 
 ## Audit notes (verified by reading code/logs)
 - User data does **not** live under the bundle id. Projects are in `~/Documents/SplatStudio/Projects/` and app state is in
