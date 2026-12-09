@@ -1001,6 +1001,12 @@ fn append_ba_schedule(
             ratio.into(),
         ]);
     }
+    if crate::pipeline::ba_policy::prunes_redundant_points(version) {
+        args.extend([
+            "--Mapper.ba_global_ignore_redundant_points3D".into(),
+            "1".into(),
+        ]);
+    }
     Ok(())
 }
 
@@ -2449,6 +2455,24 @@ mod tests {
                 .any(|v| v[0] == "--Mapper.init_min_tri_angle" && v[1] == "1"));
             assert_schedule(&args, ratio);
         }
+    }
+
+    #[test]
+    fn redundant_point_pruning_is_only_added_for_policy_v6() {
+        let key = "--Mapper.ba_global_ignore_redundant_points3D";
+        for version in [None, Some(1), Some(2), Some(3), Some(4), Some(5)] {
+            let mut args: Vec<OsString> = vec!["mapper".into()];
+            super::append_ba_schedule(&mut args, version, true).unwrap();
+            assert!(!args.iter().any(|v| v == key), "{version:?}");
+        }
+        let mut args: Vec<OsString> = vec!["mapper".into()];
+        super::append_ba_schedule(&mut args, Some(6), false).unwrap();
+        assert_eq!(
+            args.windows(2).find(|v| v[0] == key).and_then(|v| v[1].to_str()),
+            Some("1")
+        );
+        // The pruning flag survives a Caspar -> Ceres backend replacement.
+        assert!(super::without_ba_backends(args).iter().any(|v| v == key));
     }
 
     #[test]

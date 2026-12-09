@@ -70,9 +70,9 @@ async fn sfm_speed_native_panorama_policy() {
     })).unwrap();
     state.inputs = Some(c.clone());
     let shipping = crate::pipeline::ba_policy::VERSION;
-    assert_eq!(shipping, 5);
+    assert_eq!(shipping, 6);
     let mut results = vec![];
-    for version in [4, shipping] {
+    for version in [4, 5, shipping] {
         let mut paths =
             ProjectPaths::existing(uuid::Uuid::new_v4(), output.join(format!("v{version}")));
         fs::create_dir_all(&paths.logs).unwrap();

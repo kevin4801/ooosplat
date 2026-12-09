@@ -2,7 +2,9 @@
 //! Missing versions retain the old per-route scope, not today's defaults.
 use crate::error::{Result, SplatError};
 
-pub const VERSION: u32 = if cfg!(feature = "sfm-ba-130-default") {
+pub const VERSION: u32 = if cfg!(feature = "sfm-ba-130-pruned-default") {
+    6
+} else if cfg!(feature = "sfm-ba-130-default") {
     5
 } else if cfg!(feature = "sfm-ba-scoped") {
     4
@@ -24,12 +26,22 @@ pub(crate) fn growth_ratio(
         Some(2) => Ok(Some("1.20")),
         // The original pilot (v3) and the released all-route schedule (v5)
         // use the same ratios, but retain distinct creation identities.
-        Some(3 | 5) => Ok(Some("1.30")),
+        // v6 (Mac-Splat) keeps the v5 triggers and only adds redundant-point
+        // pruning in global BA (see `prunes_redundant_points`).
+        Some(3 | 5 | 6) => Ok(Some("1.30")),
         Some(4) => Ok(ordinary_visual_ceres.then_some("1.30")),
         Some(_) => Err(SplatError::UnsupportedEngine(
             "Unsupported saved bundle-adjustment policy".into(),
         )),
     }
+}
+
+/// v6 adds `--Mapper.ba_global_ignore_redundant_points3D 1`. Measured on the
+/// 904-frame Test.mp4 baseline (Apple M5): mapper 1,985 s -> 1,224 s, all 904
+/// images registered, mean reprojection error 0.5275 -> 0.5291 px, mean pose
+/// rotation difference 0.043 deg. Saved v1-v5 tasks never receive it.
+pub(crate) fn prunes_redundant_points(version: Option<u32>) -> bool {
+    version == Some(6)
 }
 
 pub fn shared_scope(version: Option<u32>) -> Result<bool> {
@@ -47,15 +59,22 @@ mod tests {
         assert!(shared_scope(Some(0)).is_err());
         assert!(shared_scope(Some(4)).unwrap());
         assert!(shared_scope(Some(5)).unwrap());
-        assert!(shared_scope(Some(6)).is_err());
+        assert!(shared_scope(Some(6)).unwrap());
+        assert!(shared_scope(Some(7)).is_err());
         for eligible in [false, true] {
             assert_eq!(growth_ratio(None, eligible).unwrap(), None);
             assert_eq!(growth_ratio(Some(1), eligible).unwrap(), None);
             assert_eq!(growth_ratio(Some(2), eligible).unwrap(), Some("1.20"));
             assert_eq!(growth_ratio(Some(3), eligible).unwrap(), Some("1.30"));
             assert_eq!(growth_ratio(Some(5), eligible).unwrap(), Some("1.30"));
+            assert_eq!(growth_ratio(Some(6), eligible).unwrap(), Some("1.30"));
         }
         assert_eq!(growth_ratio(Some(4), false).unwrap(), None);
         assert_eq!(growth_ratio(Some(4), true).unwrap(), Some("1.30"));
+        for version in [None, Some(1), Some(2), Some(3), Some(4), Some(5)] {
+            assert!(!prunes_redundant_points(version));
+        }
+        assert!(prunes_redundant_points(Some(6)));
+        assert_eq!(VERSION, 6);
     }
 }
