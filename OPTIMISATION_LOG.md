@@ -194,5 +194,7 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
   error 0.5317 → 0.5305 px, pose difference max 0.143° / 0.20% of scene extent.
   - 2 refinements alone: −24.3%, max 0.050° / 0.067%.
   - Ratio 1.50 alone: −15.7%.
-- **Decision:** KEEP, pending the downstream Brush PSNR check in the next E2E run. If quality drops, fall back to 2
-  refinements only.
+- **E2E (#18):** mapper stage 1,229.9 → 897.6 s in the app; poses within 0.067° of #14.
+- **PSNR gate (#18):** 15k held-out PSNR 32.809 (v6 dataset) vs 32.787 (v7 dataset), −0.022 dB; SSIM 0.93226 vs
+  0.93211. Inside the preset 0.03 dB gate.
+- **Decision:** KEEP.
