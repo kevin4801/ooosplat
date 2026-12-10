@@ -26,6 +26,7 @@ Statuses: NOT STARTED · IN PROGRESS · PASS · FAIL · BLOCKED · NOT VERIFIED
 | 010 | Brush Metal optimisation | PASS | scripts/build-brush-metal-macos.sh, engines/manifest.macos.json, scripts/brush-runtime.test.mjs, src-tauri/src/engines/brush.rs | brush-runtime tests 18/18; cargo test --lib 1213/0/62 | OPT-004 native-Metal Brush −10.6% at equal PSNR/SSIM (#06). Full pipeline #07 PASS: 6,313.8 s total (−34.4% vs official), Brush stage 3,559.8 s |
 | 011 | Unified memory optimisation | NOT STARTED | | | |
 | 020 | Keep Mac awake during generation | PASS | src-tauri/src/process/keep_awake.rs, process/mod.rs, tasks/mod.rs | keep_awake unit test; assertion seen live during E2E | OPT-003: removes idle-sleep pauses (~1,100–2,000 s of wall clock per run measured) |
+| 021 | Cheaper Brush geometry supervision (OPT-005) | PASS | scripts/patches/ooobrush/0001-strided-geometry-renders.patch, scripts/build-brush-metal-macos.sh, engines/manifest.macos.json, scripts/brush-runtime.test.mjs, src-tauri/src/engines/brush.rs | brush-train 14/14; brush-runtime 18/18; cargo --lib 1213/0; health ready | Brush 15k −20.3% at equal PSNR/SSIM (#09). Full pipeline #10: 5,413.5 s, −14.3% vs #07, −43.8% vs official; Brush −31.7% |
 | 012 | FFmpeg optimisation | NOT STARTED | | | |
 | 013 | Intelligent frame selection | NOT STARTED | | | |
 | 014 | Hardware detection | NOT STARTED | | | |

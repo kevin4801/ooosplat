@@ -101,3 +101,25 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
   presets. Next Brush gains must come from lowering per-step cost (~0.31 s/step at the cap).
 - Found during the run: on battery, a user- or lid-initiated sleep still pauses runs, and `caffeinate -s` only applies
   on AC. This is documented as an OPT-003 limitation.
+
+## OPT-005 — Cheaper Brush geometry supervision (benchmark #09)
+- **Problem (measured at the splat cap):** the MoGe-2 geometry losses make each Brush step about 2.7× more expensive
+  (≈0.35 vs ≈0.13 s/step). Approximate cost per loss: depth distortion ≈0.14 s, free space ≈0.10 s, orientation
+  ≈0.07 s. Depth distortion and free space each do an extra full-resolution forward and backward render. Free space
+  reads only every 4th pixel of its render.
+- **Change:** `scripts/patches/ooobrush/0001-strided-geometry-renders.patch`.
+  - Free space renders at 1/4 resolution, sampling exactly the same pixel centres.
+  - Depth distortion averages over the same stride-4 grid by default. This approximates the original full-pixel mean;
+    `MACSPLAT_FULL_RES_DISTORTION=1` restores the full-resolution render.
+  - `build-brush-metal-macos.sh` applies the patch. The runtime pin is `39d5be5f…`.
+- **Tools:** `next-session-plan/benchmarks/run_brush_atcap.sh` (a minutes-long steady-state run at the cap) and
+  `cubecl_profile_summary.py` (per-kernel GPU time from `CUBECL_DEBUG_OPTION=profile`).
+- **Benchmark (per step at the cap, ABAB):** 0.345 s → 0.276 s with free space strided → **0.213 s** with both
+  strided (−38%).
+- **Benchmark (full 15k, 113 held-out views):** 4,013 s → **3,197 s (−20.3%)**. PSNR 32.798 → 32.820, SSIM
+  0.93212 → 0.93223. Splat count and PLY size are identical. With free space strided only: 3,670 s, 32.810.
+- **Decision:** KEEP both.
+- **End to end (#10):** 6,313.8 s → **5,413.5 s (−14.3%)** against #07, and −43.8% against official 0.9.0 (wall
+  clock −53.4%). Brush 3,559.8 → 2,431.3 s. 904/904 registered, 841,301 splats. COLMAP feature extraction and
+  matching ran 35–44% slower in this run although the patch doesn't touch them. The likely causes are heat and the
+  viewer being open; neither is verified.

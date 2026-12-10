@@ -1,0 +1,15 @@
+# Mac-Splat patches to OOOBrush
+
+These patches apply on top of the pinned OOOBrush commit in `engines/manifest.macos.json` (`brushCommit`).
+`scripts/build-brush-metal-macos.sh` applies every `*.patch` here in name order, on a pristine checkout. Add a patch
+only after it passes the benchmark rules: back-to-back (ABAB) timing, plus a full 15k run with held-out PSNR/SSIM against the reference.
+
+| Patch | What | Status |
+|---|---|---|
+| `0001-strided-geometry-renders.patch` | Free-space and depth-distortion losses render at 1/4 resolution on the stride-4 geometry grid (`strided_camera`, unit-tested pixel-centre match). `MACSPLAT_FULL_RES_DISTORTION=1` restores the full-resolution distortion render. | ADOPTED: Brush 15k −20.3% at equal PSNR/SSIM (benchmark #09) |
+
+To apply a patch by hand:
+
+```sh
+git -C .cache/engines/ooobrush-src apply ../../../scripts/patches/ooobrush/0001-strided-geometry-renders.patch
+```

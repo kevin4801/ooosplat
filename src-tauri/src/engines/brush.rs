@@ -762,8 +762,8 @@ mod tests {
             ),
             (
                 include_str!("../../../engines/manifest.macos.json"),
-                // Mac-Splat: same OOOBrush commit rebuilt with native Metal kernels.
-                "e8c621af557b5c939bc2649cae8776a6d1dee802ddeae2bc141fc98269a7da7e",
+                // Mac-Splat: same OOOBrush commit rebuilt with native Metal kernels plus scripts/patches/ooobrush.
+                "39d5be5f4e2dee6bc5f1a180554be3b714ad9df107218f4884a68241e62073ec",
             ),
         ];
         for (manifest, digest) in cases {

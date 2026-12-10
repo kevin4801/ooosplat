@@ -4,6 +4,9 @@
 #
 # Why: CubeCL then compiles kernels straight to MSL instead of WGSL -> naga -> MSL. Measured on an M5 MacBook Air
 # (benchmark 2026-12-10_06): Brush 15k steps 4,487 s -> 4,013 s (-10.6%), held-out PSNR/SSIM unchanged.
+# It then applies the Mac-Splat patches in scripts/patches/ooobrush/*.patch in name order (see the README there);
+# 0001 renders the free-space and depth-distortion losses on the stride-4 geometry grid (benchmark #09: Brush 15k
+# 4,013 s -> 3,197 s, held-out PSNR/SSIM unchanged).
 # Requires an Apple7+ GPU (M1 or newer) and the Metal 3.2 compiler (macOS 15). Upstream keeps the feature opt-in
 # only because CI runners have paravirtual GPUs.
 #
@@ -26,8 +29,14 @@ if [[ ! -d $SRC/.git ]]; then
   git clone --quiet https://github.com/ooolabdev/OOOBrush.git "$SRC"
 fi
 git -C "$SRC" fetch --quiet origin "$COMMIT" 2>/dev/null || true
-git -C "$SRC" checkout --quiet --detach "$COMMIT"
+git -C "$SRC" checkout --quiet --force --detach "$COMMIT"
 [[ "$(git -C "$SRC" rev-parse HEAD)" == "$COMMIT" ]] || { echo "OOOBrush checkout is not $COMMIT" >&2; exit 1; }
+# Start from the pristine commit (the clone is a build cache), then apply the Mac-Splat patches in order.
+git -C "$SRC" reset --quiet --hard "$COMMIT"
+for patch in scripts/patches/ooobrush/*.patch(N); do
+  git -C "$SRC" apply --whitespace=nowarn "${patch:A}" || { echo "Patch failed: $patch" >&2; exit 1; }
+  echo "Applied ${patch:t}"
+done
 
 # Reproducible-ish: strip the builder's home path from panic strings; target the app's minimum macOS.
 export MACOSX_DEPLOYMENT_TARGET=15.0
@@ -45,8 +54,8 @@ const [root, sha] = process.argv.slice(2);
 const infoPath = path.join(root, "licenses/OOOBrush/INSTALL-INFO.json");
 const info = JSON.parse(fs.readFileSync(infoPath, "utf8"));
 info.runtimeBinarySha256 = sha;
-info.note = "Mac-Splat: brush-cli rebuilt from the pinned commit with --features brush-cube/metal (native MSL kernels), "
-  + "installed as bin/brush_app; binarySha256 remains the upstream release binary. Viewer excluded.";
+info.note = "Mac-Splat: brush-cli rebuilt from the pinned commit with --features brush-cube/metal (native MSL kernels) "
+  + "plus scripts/patches/ooobrush/*.patch, installed as bin/brush_app; binarySha256 remains the upstream release binary. Viewer excluded.";
 fs.writeFileSync(infoPath, JSON.stringify(info, null, 2) + "\n");
 const sums = path.join(root, "SHA256SUMS");
 const hash = f => crypto.createHash("sha256").update(fs.readFileSync(path.join(root, f))).digest("hex");

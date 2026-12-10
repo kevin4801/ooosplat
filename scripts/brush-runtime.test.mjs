@@ -78,8 +78,8 @@ test("all three manifests pin the fork, architecture and published archive diges
   const macos = brushLock("macos");
   assert.equal(macos.binarySha256.toLowerCase(), "27824ff91016d40e3ff4d1f93dfe25fb3bcfb496a384863f9924b84eb9c3e17c");
   // Mac-Splat: the macOS runtime is the same pinned commit rebuilt with native Metal kernels
-  // (scripts/build-brush-metal-macos.sh); binarySha256 above stays the upstream release binary.
-  assert.equal(macos.runtimeBinarySha256.toLowerCase(), "e8c621af557b5c939bc2649cae8776a6d1dee802ddeae2bc141fc98269a7da7e");
+  // plus scripts/patches/ooobrush (scripts/build-brush-metal-macos.sh); binarySha256 above stays the upstream release binary.
+  assert.equal(macos.runtimeBinarySha256.toLowerCase(), "39d5be5f4e2dee6bc5f1a180554be3b714ad9df107218f4884a68241e62073ec");
 });
 
 for (const platform of ["windows", "linux", "macos"]) {
