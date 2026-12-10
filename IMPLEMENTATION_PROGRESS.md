@@ -27,6 +27,7 @@ Statuses: NOT STARTED · IN PROGRESS · PASS · FAIL · BLOCKED · NOT VERIFIED
 | 011 | Unified memory optimisation | NOT STARTED | | | |
 | 020 | Keep Mac awake during generation | PASS | src-tauri/src/process/keep_awake.rs, process/mod.rs, tasks/mod.rs | keep_awake unit test; assertion seen live during E2E | OPT-003: removes idle-sleep pauses (~1,100–2,000 s of wall clock per run measured) |
 | 021 | Cheaper Brush geometry supervision (OPT-005) | PASS | scripts/patches/ooobrush/0001-strided-geometry-renders.patch, scripts/build-brush-metal-macos.sh, engines/manifest.macos.json, scripts/brush-runtime.test.mjs, src-tauri/src/engines/brush.rs | brush-train 14/14; brush-runtime 18/18; cargo --lib 1213/0; health ready | Brush 15k −20.3% at equal PSNR/SSIM (#09). Full pipeline #10: 5,413.5 s, −14.3% vs #07, −43.8% vs official; Brush −31.7% |
+| 022 | Metal GPU SIFT matcher for sequential matching (OPT-006) | PASS (stage #13 and full pipeline #14) | native/macsplat-gpu-matcher/, scripts/build-gpu-matcher-macos.sh, src-tauri/src/engines/gpu_matcher.rs, src-tauri/src/engines/colmap.rs, src-tauri/tauri.macos.conf.json, package.json | self-test exact vs CPU; identical pairs (11,393/11,393); cargo --lib 1215/0; verify:bundle-resources OK | Matching 706.5 → 352 s (−50%), poses within 0.011° (#13); E2E 5,037.6 s, −6.9% vs #10 (#14) |
 | 012 | FFmpeg optimisation | NOT STARTED | | | |
 | 013 | Intelligent frame selection | NOT STARTED | | | |
 | 014 | Hardware detection | NOT STARTED | | | |

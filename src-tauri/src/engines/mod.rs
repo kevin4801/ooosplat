@@ -4,6 +4,7 @@ pub mod colmap_ba;
 pub mod ffmpeg;
 pub mod ffprobe;
 pub mod gpu_selection;
+pub(crate) mod gpu_matcher;
 pub mod health;
 
 pub use health::{

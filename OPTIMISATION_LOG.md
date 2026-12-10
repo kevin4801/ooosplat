@@ -133,3 +133,23 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
 - **Context:** with geometry on, the two strided renders still cost ≈0.078 s of a ≈0.200 s step at the cap (free
   space 0.035, distortion 0.043). The next options are merging them into one pass, or running geometry every other
   step; both need quality checks.
+
+## OPT-006 — Metal GPU SIFT matcher (benchmarks #13, #14)
+- **Problem:** COLMAP 4.2.1 on macOS has no GPU matching. `sequential_matcher` took 706.5 s in #10. Of its busy CPU
+  time, 73% went to descriptor nearest-neighbour search (faiss + BLAS) and 20% to geometric verification.
+- **Change:** `native/macsplat-gpu-matcher`, a Swift and Metal tool.
+  - It reproduces COLMAP's sequential pairs exactly: quadratic overlap plus vocab-tree loop detection, via
+    `colmap vocab_tree_retriever`.
+  - It matches on the GPU with exact COLMAP brute-force semantics. The fp16 inputs are exact and the fp32 sums exact.
+  - Then `colmap geometric_verifier` runs.
+  - It's wired in `engines/gpu_matcher.rs` with a self-test gate, an opt-out (`MACSPLAT_GPU_MATCHER=0`), and a CPU
+    fallback that clears partial output first.
+- **Kernel:** v3 holds Aᵀ in registers and streams B untransposed, with fully unrolled loops; 18.5 ms per pair. The
+  v1 tile kernel took 33.6 ms; v2 spilled registers at 76.7 ms.
+- **Benchmark (#13, the #10 project):** retrieval 59 s + GPU match 221 s + verify 72 s = 352 s, against 706.5 s
+  (−50%).
+  - 904/904 registered, points 222,834 vs 222,247.
+  - Rotation difference: median 0.004°, max 0.011°. Position difference: max 0.013% of scene extent.
+- **E2E (#14, in the app, on battery):** matching 715.8 → 355.2 s (−50.4%), total 5,413.5 → 5,037.6 s (−6.9%;
+  −47.7% vs official). 904/904 registered, points 222,859; poses within 0.026° and 0.029% of extent of #10.
+- **Decision:** KEEP.

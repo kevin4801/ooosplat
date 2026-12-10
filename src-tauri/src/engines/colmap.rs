@@ -1180,6 +1180,20 @@ pub async fn match_sequential(
     } else {
         None
     };
+    // Mac-Splat: COLMAP has no GPU matcher on macOS; match on the GPU with identical pairs when possible.
+    if gpu_index.is_none()
+        && super::gpu_matcher::try_match_sequential(
+            executable,
+            database,
+            &log,
+            manager,
+            observer.clone(),
+            vocab_tree.as_deref(),
+        )
+        .await?
+    {
+        return Ok(());
+    }
     let (use_gpu_option, gpu_index_option) =
         matching_gpu_options(executable, "sequential_matcher", manager).await?;
     run_colmap(
@@ -1368,6 +1382,11 @@ fn incremental_feature_extraction_args(
         args.push(masks.into());
     }
     args
+}
+
+#[cfg(test)]
+pub(crate) fn sequential_matching_args_for_test(database: &Path) -> Vec<OsString> {
+    sequential_matching_args(database, None, "--FeatureMatching.use_gpu", "--FeatureMatching.gpu_index", Some(Path::new("vocab.bin")))
 }
 
 fn sequential_matching_args(
