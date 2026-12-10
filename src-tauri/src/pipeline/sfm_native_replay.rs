@@ -70,7 +70,7 @@ async fn sfm_speed_native_panorama_policy() {
     })).unwrap();
     state.inputs = Some(c.clone());
     let shipping = crate::pipeline::ba_policy::VERSION;
-    assert_eq!(shipping, 6);
+    assert_eq!(shipping, 7);
     let mut results = vec![];
     for version in [4, 5, shipping] {
         let mut paths =
@@ -105,7 +105,7 @@ async fn sfm_speed_native_panorama_policy() {
                 usize::from(version == shipping)
             );
             assert_eq!(
-                lines.windows(2).any(|p| p == [key, "1.30"]),
+                lines.windows(2).any(|p| p == [key, "1.50"]),
                 version == shipping
             );
         }
@@ -273,7 +273,7 @@ async fn sfm_speed_native_002cut() {
             "--Mapper.ba_global_frames_ratio",
             "--Mapper.ba_global_points_ratio",
         ] {
-            assert!(command.windows(2).any(|pair| pair == [key, "1.30"]));
+            assert!(command.windows(2).any(|pair| pair == [key, "1.50"]));
         }
         assert!(command
             .windows(2)

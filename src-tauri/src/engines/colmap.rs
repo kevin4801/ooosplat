@@ -1007,6 +1007,9 @@ fn append_ba_schedule(
             "1".into(),
         ]);
     }
+    if let Some(passes) = crate::pipeline::ba_policy::global_max_refinements(version) {
+        args.extend(["--Mapper.ba_global_max_refinements".into(), passes.into()]);
+    }
     Ok(())
 }
 

@@ -15,11 +15,12 @@ default-members = ["."]
 resolver = "2"
 
 [features]
-default = ["sfm-ba-130-pruned-default", "sfm-retrieval-cache", "sfm-match-delta"]
+default = ["sfm-ba-150-pruned-fast-default", "sfm-retrieval-cache", "sfm-match-delta"]
 local-colmap = []
 e2e = []
 # New tasks use v6 (Mac-Splat): v5 schedule + global BA ignores redundant 3D points.
 # v5 and the v2/v3 pilots / scoped v4 switch remain available for offline replays.
+sfm-ba-150-pruned-fast-default = []
 sfm-ba-130-pruned-default = []
 sfm-ba-130-default = []
 sfm-ba-scoped = []

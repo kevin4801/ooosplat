@@ -134,6 +134,12 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
   space 0.035, distortion 0.043). The next options are merging them into one pass, or running geometry every other
   step; both need quality checks.
 
+## EXP — Run MoGe-2 on raw frames during COLMAP (benchmark #12): NOT IMPLEMENTED
+- **Idea:** start MoGe-2 while COLMAP runs, to hide its ≈690 s.
+- **Blocker:** MoGe's input is the undistorted image, which depends on the mapper's distortion estimate. Maps from raw
+  frames warped afterwards differ by 0.81% depth and 2.9° median normals. That is 6–9× the noise floor (0.09%, 0.45°).
+- **Decision:** not adopted without a training-quality check.
+
 ## OPT-006 — Metal GPU SIFT matcher (benchmarks #13, #14)
 - **Problem:** COLMAP 4.2.1 on macOS has no GPU matching. `sequential_matcher` took 706.5 s in #10. Of its busy CPU
   time, 73% went to descriptor nearest-neighbour search (faiss + BLAS) and 20% to geometric verification.
@@ -153,3 +159,40 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
 - **E2E (#14, in the app, on battery):** matching 715.8 → 355.2 s (−50.4%), total 5,413.5 → 5,037.6 s (−6.9%;
   −47.7% vs official). 904/904 registered, points 222,859; poses within 0.026° and 0.029% of extent of #10.
 - **Decision:** KEEP.
+
+## OPT-006b — GPU matcher: single-pass cross-check and retrieval overlap (benchmark #16)
+- **Single pass:** `top2_rows_cols_v4` + `reduce_cols` give both match directions from one A·Bᵀ pass. Per-simdgroup
+  column partials are merged by a small reduce kernel. GPU matching 216.6 → 137.7 s (−36%).
+- **Overlap:** `vocab_tree_retriever` runs while the GPU matches the sequential pairs (`match ... --wait`, marker
+  files). Retrieval + matching 278 → 155 s wall.
+- **Check:** `matches` blobs are byte-identical to #14 for all 11,393 pairs, in both modes. The self-test covers
+  both directions.
+- **Decision:** KEEP.
+
+## EXP — Stream feature extraction into the GPU matcher (benchmark #16 C): REJECTED
+- 8 extraction chunks with the matcher loading each one as it finishes: extraction + matching 342 → 374 s (slower).
+  CPU SIFT ran 40% slower while the GPU was busy; the likely cause is the shared power budget of this fanless M5.
+  Chunking also changes image IDs.
+  Code kept outside the repo in `bench-work/rejected-streaming-extraction/`.
+
+## OPT-007 — Alternate the two Brush geometry losses (benchmark #15)
+- **Change:** `scripts/patches/ooobrush/0003-alternate-geometry-losses.patch`. Depth distortion runs on even steps
+  and free space on odd steps, each at 2× weight. The expected loss is unchanged and each step needs one geometry
+  render instead of two. `MACSPLAT_GEOMETRY_EVERY_STEP=1` restores the old behaviour.
+- **Speed (ABAB at the cap):** 0.2093 → 0.1782 s/step (−14.9%).
+- **Quality (15k, 113 held-out views):** PSNR 32.820 → 32.829, SSIM 0.93223 → 0.93235.
+- **Decision:** KEEP.
+
+## OPT-008 — Mapper BA policy v7: fewer global BAs and refinements (benchmark #17)
+- **Problem:** in #14, 735 of the mapper's 1,213 s went to 24 global BAs, mostly the last five (430+ frames).
+- **Change:** BA policy v7 (`sfm-ba-150-pruned-fast-default`):
+  - global BA growth ratios 1.30 → 1.50;
+  - `--Mapper.ba_global_max_refinements 2` (was the default 5);
+  - redundant-point pruning kept from v6.
+  - Saved v1–v6 tasks keep their own settings.
+- **Replay on #14's database:** 1,286 → 864 s (−32.8%). 904/904 registered, 224,121 vs 222,859 points, reprojection
+  error 0.5317 → 0.5305 px, pose difference max 0.143° / 0.20% of scene extent.
+  - 2 refinements alone: −24.3%, max 0.050° / 0.067%.
+  - Ratio 1.50 alone: −15.7%.
+- **Decision:** KEEP, pending the downstream Brush PSNR check in the next E2E run. If quality drops, fall back to 2
+  refinements only.

@@ -1,0 +1,91 @@
+--- a/crates/brush-train/src/geometry.rs
++++ b/crates/brush-train/src/geometry.rs
+@@ -61,6 +61,7 @@
+ /// duplicating geometry-specific decisions in the upstream training step.
+ pub(crate) struct GeometryStep {
+     weights: GeometryLossWeights,
++    step_count: u32,
+ }
+ 
+ impl GeometryStep {
+@@ -83,9 +84,30 @@
+                 targets.normals.is_some() && targets.depth.is_some(),
+                 targets.free_space.is_some(),
+             );
+-        Self { weights }
++        Self {
++            weights,
++            step_count,
++        }
+     }
+ 
++    /// Mac-Splat: when both the depth-distortion and free-space losses are active, evaluate only one of them per
++    /// step, alternating, at twice its weight. The expected loss over two steps is unchanged and each step needs one
++    /// geometry render instead of two. `MACSPLAT_GEOMETRY_EVERY_STEP=1` restores both losses on every step.
++    /// Returns the (distortion, free-space) weights to apply on this step.
++    fn scheduled_weights(&self, has_free_space: bool) -> (f32, f32) {
++        let distortion = self.weights.depth_distortion;
++        let free_space = if has_free_space { self.weights.free_space } else { 0.0 };
++        let every_step = std::env::var_os("MACSPLAT_GEOMETRY_EVERY_STEP").is_some_and(|v| v == "1");
++        if every_step || distortion <= 0.0 || free_space <= 0.0 {
++            return (distortion, free_space);
++        }
++        if self.step_count % 2 == 0 {
++            (distortion * 2.0, 0.0)
++        } else {
++            (0.0, free_space * 2.0)
++        }
++    }
++
+     pub(crate) fn raster_pass(&self) -> RasterPass {
+         if self.weights.orientation > 0.0 {
+             RasterPass::BackwardDepthNormal
+@@ -114,19 +136,19 @@
+         orientation_image: Option<Tensor<3>>,
+         targets: GeometryMaps,
+     ) -> Tensor<1> {
+-        if self.weights.depth_distortion > 0.0 {
+-            loss = loss
+-                + depth_distortion(splats.clone(), camera, img_size).await
+-                    * self.weights.depth_distortion;
++        let (distortion_weight, free_space_weight) =
++            self.scheduled_weights(targets.free_space.is_some());
++        if distortion_weight > 0.0 {
++            loss = loss + depth_distortion(splats.clone(), camera, img_size).await * distortion_weight;
+         }
+ 
+-        if self.weights.free_space > 0.0
++        if free_space_weight > 0.0
+             && let Some((planes, channels)) = &targets.free_space
+         {
+             loss = loss
+                 + free_space_opacity(splats.clone(), camera, img_size, *planes, channels.clone())
+                     .await
+-                    * self.weights.free_space;
++                    * free_space_weight;
+         }
+ 
+         if let Some(img) = orientation_image {
+@@ -186,6 +208,22 @@
+     }
+ 
+     #[test]
++    fn distortion_and_free_space_alternate_at_double_weight() {
++        let targets = GeometryMaps::default();
++        let configured = Some(GeometryLossWeights::standard());
++        let even = GeometryStep::new(configured, 2000, &targets);
++        let odd = GeometryStep::new(configured, 2001, &targets);
++        // GeometryStep::new zeroes free space without targets; set the weights directly as with maps present.
++        let w = GeometryLossWeights::standard();
++        let even = GeometryStep { weights: w, ..even };
++        let odd = GeometryStep { weights: w, ..odd };
++        assert_eq!(even.scheduled_weights(true), (DEPTH_DISTORTION_WEIGHT * 2.0, 0.0));
++        assert_eq!(odd.scheduled_weights(true), (0.0, FREE_SPACE_WEIGHT * 2.0));
++        // Without free-space maps, distortion keeps running every step at its normal weight.
++        assert_eq!(odd.scheduled_weights(false), (DEPTH_DISTORTION_WEIGHT, 0.0));
++    }
++
++    #[test]
+     fn geometry_adapter_requests_normal_channels_only_for_active_orientation() {
+         use burn::tensor::TensorData;
+         let empty = GeometryMaps::default();

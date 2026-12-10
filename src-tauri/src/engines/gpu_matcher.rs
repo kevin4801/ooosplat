@@ -174,7 +174,15 @@ async fn run_gpu_path(
     if let Some(vocab_tree) = vocab_tree {
         let queries = work.join("macsplat-loop-queries.txt");
         let retrieval_log = work.join("macsplat-loop-retrieval.log");
-        let _ = tokio::fs::remove_file(&retrieval_log).await;
+        let marker = |suffix: &str| {
+            let mut path = retrieval_log.clone().into_os_string();
+            path.push(suffix);
+            PathBuf::from(path)
+        };
+        let (done, failed) = (marker(".done"), marker(".failed"));
+        for stale in [&retrieval_log, &done, &failed] {
+            let _ = tokio::fs::remove_file(stale).await;
+        }
         run(
             manager,
             &tool.binary,
@@ -186,34 +194,55 @@ async fn run_gpu_path(
         )
         .await?;
         // Same retrieval as sequential_matcher's loop detection (its defaults: 1 nearest neighbour, 64 checks).
-        run(
-            manager,
-            colmap,
-            vec![
-                "vocab_tree_retriever".into(),
-                "--database_path".into(),
-                database.into(),
-                "--vocab_tree_path".into(),
-                vocab_tree.into(),
-                "--query_image_list_path".into(),
-                queries.into(),
-                "--num_images".into(),
-                LOOP_NUM_IMAGES.to_string().into(),
-                "--num_neighbors".into(),
-                "1".into(),
-                "--num_checks".into(),
-                "64".into(),
-            ],
-            work,
-            &retrieval_log,
-            observer.clone(),
-            "COLMAP vocab_tree_retriever",
-        )
-        .await?;
-        match_args.push(retrieval_log.into());
-        match_args.push(LOOP_NUM_IMAGES.to_string().into());
+        // It runs on the CPU while the GPU matches the sequential pairs (`--wait`); the matcher reads the log once
+        // the `.done` marker appears, and exits on `.failed`.
+        let retrieval = async {
+            let result = run(
+                manager,
+                colmap,
+                vec![
+                    "vocab_tree_retriever".into(),
+                    "--database_path".into(),
+                    database.into(),
+                    "--vocab_tree_path".into(),
+                    vocab_tree.into(),
+                    "--query_image_list_path".into(),
+                    queries.clone().into(),
+                    "--num_images".into(),
+                    LOOP_NUM_IMAGES.to_string().into(),
+                    "--num_neighbors".into(),
+                    "1".into(),
+                    "--num_checks".into(),
+                    "64".into(),
+                ],
+                work,
+                &retrieval_log,
+                // No observer: its "Indexing image [k/N]" lines would interleave with the matcher's progress.
+                None,
+                "COLMAP vocab_tree_retriever",
+            )
+            .await;
+            let marker = if result.is_ok() { &done } else { &failed };
+            // If the marker cannot be written, the matcher gives up after its own timeout.
+            if let Err(error) = tokio::fs::write(marker, b"").await {
+                return Err(SplatError::Process(format!("cannot write retrieval marker: {error}")));
+            }
+            result
+        };
+        match_args.extend([
+            retrieval_log.clone().into(),
+            LOOP_NUM_IMAGES.to_string().into(),
+            "--wait".into(),
+            LOOP_PERIOD.to_string().into(),
+        ]);
+        let matching = run(manager, &tool.binary, match_args, work, log, observer.clone(), "GPU matcher");
+        let (retrieved, matched) = tokio::join!(retrieval, matching);
+        // Report the retrieval failure first: it is the cause when both fail.
+        retrieved?;
+        matched?;
+    } else {
+        run(manager, &tool.binary, match_args, work, log, observer.clone(), "GPU matcher").await?;
     }
-    run(manager, &tool.binary, match_args, work, log, observer.clone(), "GPU matcher").await?;
     run(
         manager,
         colmap,
