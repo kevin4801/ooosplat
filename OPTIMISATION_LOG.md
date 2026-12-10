@@ -59,3 +59,45 @@ at 641/904 images. The dev source build matches the official build within 4% (1,
 Total 9,629.9 → 7,400.6 s (−23%, `elapsedMs`). COLMAP −842 s and geometry −992 s. Brush is **not comparable**: upstream
 commit `978dc13` (after 0.9.0) changed the splat budget to v3 (k 0.3, cap 1M), giving 841,726 splats instead of 1,124,504.
 A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forced) is needed before Brush work.
+
+## OPT-003 — Keep the Mac awake while a generation runs
+- **Problem:** long runs pause whenever macOS idle-sleeps. The 0.9.0 baseline took 11,634 s of wall clock for 9,630 s of
+  work (about 2,000 s asleep). A later Brush-only run lost 1,136 s to Idle Sleep (`pmset -g log`).
+- **Solution:** `src-tauri/src/process/keep_awake.rs`. While a task executes (`tasks/mod.rs`, the single spawn path used
+  by the app and the CLI) it holds `/usr/bin/caffeinate -i -s -w <pid>`. That blocks idle sleep, plus system and
+  maintenance sleep on AC. It is released on any exit path, and `-w` ends it if the app dies. The display may still
+  sleep, and closing the lid still sleeps the Mac.
+- **Verified:** unit test (the assertion appears in `pmset -g assertions` and is gone after drop). During the E2E run,
+  `caffeinate -i -s -w <splatstudio pid>` held both PreventUserIdleSystemSleep and PreventSystemSleep.
+- **Decision:** KEEP. It saves real wall-clock time, not compute time.
+
+## OPT-004 — Brush with native Metal (MSL) kernels
+- **Problem:** Brush training is about 60% of the run. The shipped OOOBrush compiles kernels WGSL → naga → MSL.
+- **Solution:** rebuild the same pinned OOOBrush commit with `--features brush-cube/metal` (CubeCL emits MSL directly).
+  `scripts/build-brush-metal-macos.sh` builds, installs and verifies it. The manifest `runtimeBinarySha256` is pinned to
+  it, and the inference bundle was re-prepared because it records the Brush digest.
+- **Benchmark (#06, fanless M5 Air, heat-soaked, interleaved):** 3k-step screens 790.0 → 693.2 s (−12.3%, n=3 each,
+  spread ≤1.2 s). Full 15k with 113 held-out views: 4,487 → 4,013 s (**−10.6%**), PSNR 32.788 → 32.798, SSIM
+  0.93213 → 0.93212, identical splat count and PLY size, peak memory +0.6 GB.
+- **Limitation:** requires an Apple7+ GPU (M1 or later) and macOS 15 (Metal 3.2). No fallback binary is shipped.
+- **Decision:** KEEP.
+
+## Measurement notes (2026-12-10)
+- The benchmark Mac is a **fanless MacBook Air**. The same binary took 540 s cool vs 790 s heat-soaked for 3k steps
+  (+46%). Compare variants only interleaved and in the same thermal state.
+- Fair Brush baseline: the source pipeline with the v2 budget took 4,827 s vs 4,901 s for the 0.9.0 app. The #05 Brush
+  gain came from upstream's splat budget v3, not from Mac-Splat.
+
+## Full pipeline with OPT-001..004 (benchmark #07, 2026-12-10)
+- Total `elapsedMs`: 9,629.9 s (official 0.9.0) → 7,400.6 s (#05) → **6,313.8 s** (−34.4% vs official).
+- Wall clock: 11,634 → 7,803 → **6,321 s** (−45.7%). Only 7 s fall outside `elapsedMs`, so the keep-awake guard works.
+- Brush stage: 4,519.5 → 3,559.8 s. Only about 11% of that is attributable to native Metal (#06, ABAB). The rest is
+  thermal variance and is not claimed.
+- 904/904 registered, 221,857 points, 840,996 splats, 198.5 MB PLY (same as #05).
+
+## EXP — Shorter Brush schedule (benchmark #08, 2026-12-10)
+- 12k steps: −27.7% Brush time, −0.25 dB PSNR, −0.0035 SSIM. 10k steps: −39.2%, −0.37 dB, −0.0058.
+- **Decision:** NOT ADOPTED as a default. This is a quality trade-off, already exposed by the Fast/Balanced/High
+  presets. Next Brush gains must come from lowering per-step cost (~0.31 s/step at the cap).
+- Found during the run: on battery, a user- or lid-initiated sleep still pauses runs, and `caffeinate -s` only applies
+  on AC. This is documented as an OPT-003 limitation.

@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{Result, SplatError};
 
+pub mod keep_awake;
 pub mod resources;
 
 #[cfg(unix)]

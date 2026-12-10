@@ -2415,6 +2415,8 @@ impl TaskService {
                 run: run_id,
                 runner: runner.clone(),
             };
+            // Mac-Splat: no idle sleep while generating (released on any exit path).
+            let _awake = crate::process::keep_awake::KeepAwake::acquire();
             if let Some(s) = &session {
                 s.generation_started();
             }

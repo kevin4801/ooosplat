@@ -23,8 +23,9 @@ Statuses: NOT STARTED · IN PROGRESS · PASS · FAIL · BLOCKED · NOT VERIFIED
 | 007 | COLMAP CPU optimisation | PASS | Cargo.toml, ba_policy.rs, colmap.rs, sfm_native_replay.rs, tasks/tests.rs | cargo test --lib: 1212 pass / 0 fail / 62 ignored | OPT-001 v6: mapper −38%. Rejected: global_mapper (3.2× slower), 4 threads (+21%), ITERATIVE_SCHUR (aborted). Full pipeline PASS (#05): mapper 1,292 s, 904/904, 0.050° vs baseline |
 | 008 | COLMAP Metal investigation | IN PROGRESS | — | — | Desk review of byplay-io/colmap-metal done (see below); build and quality test NOT VERIFIED |
 | 009 | COLMAP Metal implementation | NOT STARTED | | | |
-| 010 | Brush Metal optimisation | NOT STARTED | | | blocked until COLMAP signed off |
+| 010 | Brush Metal optimisation | PASS | scripts/build-brush-metal-macos.sh, engines/manifest.macos.json, scripts/brush-runtime.test.mjs, src-tauri/src/engines/brush.rs | brush-runtime tests 18/18; cargo test --lib 1213/0/62 | OPT-004 native-Metal Brush −10.6% at equal PSNR/SSIM (#06). Full pipeline #07 PASS: 6,313.8 s total (−34.4% vs official), Brush stage 3,559.8 s |
 | 011 | Unified memory optimisation | NOT STARTED | | | |
+| 020 | Keep Mac awake during generation | PASS | src-tauri/src/process/keep_awake.rs, process/mod.rs, tasks/mod.rs | keep_awake unit test; assertion seen live during E2E | OPT-003: removes idle-sleep pauses (~1,100–2,000 s of wall clock per run measured) |
 | 012 | FFmpeg optimisation | NOT STARTED | | | |
 | 013 | Intelligent frame selection | NOT STARTED | | | |
 | 014 | Hardware detection | NOT STARTED | | | |

@@ -77,9 +77,9 @@ test("all three manifests pin the fork, architecture and published archive diges
   assert.throws(() => hostPlatform("linux", "arm64"), /no locked runtime/);
   const macos = brushLock("macos");
   assert.equal(macos.binarySha256.toLowerCase(), "27824ff91016d40e3ff4d1f93dfe25fb3bcfb496a384863f9924b84eb9c3e17c");
-  assert.equal(macos.runtimeBinarySha256.toLowerCase(), "27824ff91016d40e3ff4d1f93dfe25fb3bcfb496a384863f9924b84eb9c3e17c");
-  // v1.1.0 is already signed upstream; the macOS bundle preserves those bytes.
-  assert.equal(macos.binarySha256.toLowerCase(), macos.runtimeBinarySha256.toLowerCase());
+  // Mac-Splat: the macOS runtime is the same pinned commit rebuilt with native Metal kernels
+  // (scripts/build-brush-metal-macos.sh); binarySha256 above stays the upstream release binary.
+  assert.equal(macos.runtimeBinarySha256.toLowerCase(), "e8c621af557b5c939bc2649cae8776a6d1dee802ddeae2bc141fc98269a7da7e");
 });
 
 for (const platform of ["windows", "linux", "macos"]) {
