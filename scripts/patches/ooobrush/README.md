@@ -7,6 +7,10 @@ only after it passes the benchmark rules: back-to-back (ABAB) timing, plus a ful
 | Patch | What | Status |
 |---|---|---|
 | `0001-strided-geometry-renders.patch` | Free-space and depth-distortion losses render at 1/4 resolution on the stride-4 geometry grid (`strided_camera`, unit-tested pixel-centre match). `MACSPLAT_FULL_RES_DISTORTION=1` restores the full-resolution distortion render. | ADOPTED: Brush 15k −20.3% at equal PSNR/SSIM (benchmark #09) |
+| `rejected/0002-opacity-only-free-space-backward.patch` (applies on top of 0001; not built) | Free-space render clears `require_grad` on its detached transforms, and `project_backwards` gets an opacity-only variant that skips the transform and SH gradients. Opacity gradients are bit-identical (`tests/opacity_only.rs`). | REJECTED: −1.4% at the cap, within noise (benchmark #11) |
+
+`rejected/` holds patches kept for reference. The build script only reads `*.patch` in this directory, so it doesn't
+apply them.
 
 To apply a patch by hand:
 

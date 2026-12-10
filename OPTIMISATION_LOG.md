@@ -123,3 +123,13 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
   clock −53.4%). Brush 3,559.8 → 2,431.3 s. 904/904 registered, 841,301 splats. COLMAP feature extraction and
   matching ran 35–44% slower in this run although the patch doesn't touch them. The likely causes are heat and the
   viewer being open; neither is verified.
+
+## EXP — Opacity-only free-space backward (benchmark #11): REJECTED
+- **Finding:** burn's `detach()` keeps `require_grad`, so the free-space render computed and then discarded transform
+  and SH gradients on every step.
+- **Change:** `rejected/0002` turns that off and adds an opacity-only `project_backwards` variant. Opacity gradients
+  are bit-identical (new test).
+- **Result:** ABAB against the shipped pin gave 0.2000 → 0.1971 s/step (−1.4%), within noise. Not adopted.
+- **Context:** with geometry on, the two strided renders still cost ≈0.078 s of a ≈0.200 s step at the cap (free
+  space 0.035, distortion 0.043). The next options are merging them into one pass, or running geometry every other
+  step; both need quality checks.

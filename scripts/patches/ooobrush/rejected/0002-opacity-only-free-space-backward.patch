@@ -1,0 +1,283 @@
+diff --git a/crates/brush-bench-test/tests/opacity_only.rs b/crates/brush-bench-test/tests/opacity_only.rs
+new file mode 100644
+index 0000000..052fa12
+--- /dev/null
++++ b/crates/brush-bench-test/tests/opacity_only.rs
+@@ -0,0 +1,83 @@
++//! Mac-Splat: the opacity-only backward (used when neither transforms nor SH coefficients need a gradient, as in the
++//! free-space render) must give the same opacity gradient as the full backward.
++
++use brush_render::bwd::render_splats;
++use brush_render::{
++    camera::Camera,
++    gaussian_splats::{SplatRenderMode, Splats},
++    kernels::camera_model::CameraModel,
++};
++use burn::module::Param;
++use glam::Vec3;
++
++fn scene(device: &burn::tensor::Device, mode: SplatRenderMode) -> Splats {
++    let n = 64;
++    let mut means = Vec::new();
++    let mut rots = Vec::new();
++    let mut scales = Vec::new();
++    let mut dc = Vec::new();
++    let mut opac = Vec::new();
++    for i in 0..n {
++        let f = i as f32;
++        means.extend_from_slice(&[(f * 0.37).sin() * 0.6, (f * 0.53).cos() * 0.6, (f * 0.11).sin() * 0.4]);
++        rots.extend_from_slice(&[0.9, 0.1 * (f * 0.7).sin(), 0.2, 0.05 * f.cos()]);
++        scales.extend_from_slice(&[-2.0 + 0.01 * f, -2.2, -1.9 - 0.005 * f]);
++        dc.extend_from_slice(&[0.4, 0.5 + 0.002 * f, 0.6]);
++        opac.push(0.5 + (f * 0.29).sin());
++    }
++    Splats::from_raw(means, rots, scales, dc, opac, mode, device)
++}
++
++async fn opacity_grad(splats: Splats, detach: bool) -> Vec<f32> {
++    let cam = Camera::new(
++        glam::vec3(0.0, 0.0, -3.0),
++        glam::Quat::IDENTITY,
++        0.7,
++        0.6,
++        glam::vec2(0.5, 0.5),
++        CameraModel::Pinhole,
++    );
++    let mut splats = splats;
++    if detach {
++        splats.transforms = Param::initialized(splats.transforms.id, splats.transforms.val().detach().set_require_grad(false));
++        splats.sh_coeffs = Param::initialized(splats.sh_coeffs.id, splats.sh_coeffs.val().detach().set_require_grad(false));
++    }
++    let out = render_splats(splats.clone(), &cam, glam::uvec2(48, 40), Vec3::ZERO).await;
++    // A loss that depends on every channel, so colour and geometry grads are non-zero in the full pass.
++    let grads = (out.img.clone() * out.img).sum().backward();
++    if detach {
++        assert!(splats.transforms.grad(&grads).is_none());
++        assert!(splats.sh_coeffs.grad(&grads).is_none());
++    }
++    splats
++        .raw_opacities
++        .grad(&grads)
++        .expect("opacity grad")
++        .into_data_async()
++        .await
++        .expect("readback")
++        .to_vec::<f32>()
++        .expect("vec")
++}
++
++async fn check(mode: SplatRenderMode) {
++    let device =
++        burn::tensor::Device::from(brush_cube::test_helpers::test_device().await).autodiff();
++    let full = opacity_grad(scene(&device, mode), false).await;
++    let only = opacity_grad(scene(&device, mode), true).await;
++    assert_eq!(full.len(), only.len());
++    assert!(full.iter().any(|g| g.abs() > 1e-6), "scene produces no opacity gradient");
++    for (i, (a, b)) in full.iter().zip(&only).enumerate() {
++        assert!(a == b, "splat {i}: full {a} vs opacity-only {b}");
++    }
++}
++
++#[tokio::test]
++async fn opacity_only_backward_matches_full_default() {
++    check(SplatRenderMode::Default).await;
++}
++
++#[tokio::test]
++async fn opacity_only_backward_matches_full_mip() {
++    check(SplatRenderMode::Mip).await;
++}
+diff --git a/crates/brush-render/src/bwd/burn_glue.rs b/crates/brush-render/src/bwd/burn_glue.rs
+index b7bedc3..32c845d 100644
+--- a/crates/brush-render/src/bwd/burn_glue.rs
++++ b/crates/brush-render/src/bwd/burn_glue.rs
+@@ -82,6 +82,7 @@ mod bwd_ops {
+             project_uniforms: ProjectUniforms,
+             render_mode: SplatRenderMode,
+             v_combined: FloatTensor<Self>,
++            opacity_only: bool,
+         ) -> SplatGrads<Self>;
+     }
+ }
+@@ -99,6 +100,7 @@ fn project_bwd_metadata(
+     project_uniforms: &ProjectUniforms,
+     _render_mode: &SplatRenderMode,
+     _v_combined: &TensorSpec,
++    _opacity_only: &bool,
+ ) -> SplatGradsMetadata {
+     let rows = project_uniforms.num_visible as usize + 1;
+     let coeffs = sh_coeffs_for_degree(project_uniforms.sh_degree) as usize;
+@@ -176,6 +178,10 @@ impl<B: Backend + SplatBwdOps> Backward<B, NUM_BWD_ARGS> for RenderBackwards {
+             state.pass.smooth_cutoff(),
+         );
+ 
++        // Mac-Splat: when neither the transforms nor the SH coefficients need a gradient (the free-space render),
++        // only compute the opacity and refine-weight gradients. `v_transforms` and `v_coeffs` are then left
++        // unwritten, so nothing below may read them.
++        let opacity_only = transforms_parent.is_none() && coeffs_parent.is_none();
+         let splat_grads = B::project_bwd(
+             state.transforms,
+             state.sh_coeffs,
+@@ -186,6 +192,7 @@ impl<B: Backend + SplatBwdOps> Backward<B, NUM_BWD_ARGS> for RenderBackwards {
+             state.project_uniforms,
+             state.render_mode,
+             v_combined,
++            opacity_only,
+         );
+ 
+         // The kernels write compact gradients with a zero row in front, and
+@@ -218,7 +225,7 @@ impl<B: Backend + SplatBwdOps> Backward<B, NUM_BWD_ARGS> for RenderBackwards {
+         // coefficients. Reducing the compact rows and gathering the small
+         // result skips squaring the dense `[N, coeffs, 3]` gradient, which
+         // burn will not fuse into the reduce that consumes it.
+-        if let Some(node) = coeffs_grad_sq_parent {
++        if let Some(node) = coeffs_grad_sq_parent.filter(|_| !opacity_only) {
+             let coeffs = state.project_uniforms.sh_degree;
+             let trailing = (sh_coeffs_for_degree(coeffs) * 3) as f32;
+             let sq = B::float_mul(compact_coeffs.clone(), compact_coeffs);
+diff --git a/crates/brush-render/src/bwd/kernels/project_backwards.rs b/crates/brush-render/src/bwd/kernels/project_backwards.rs
+index 5250e57..f36c9c5 100644
+--- a/crates/brush-render/src/bwd/kernels/project_backwards.rs
++++ b/crates/brush-render/src/bwd/kernels/project_backwards.rs
+@@ -106,14 +106,17 @@ fn write_zero_row(
+     v_refine_weight: &mut Tensor<f32>,
+     row: u32,
+     #[comptime] sh_degree: u32,
++    #[comptime] opacity_only: bool,
+ ) {
+-    let vbase = (row * 10u32) as usize;
+-    let coeff_base = row * comptime![num_sh_coeffs(sh_degree) * 3u32];
+-    for k in 0u32..10u32 {
+-        v_transforms[vbase + k as usize] = 0.0f32;
+-    }
+-    for k in 0u32..comptime![num_sh_coeffs(sh_degree) * 3u32] {
+-        v_coeffs[(coeff_base + k) as usize] = 0.0f32;
++    if comptime![!opacity_only] {
++        let vbase = (row * 10u32) as usize;
++        let coeff_base = row * comptime![num_sh_coeffs(sh_degree) * 3u32];
++        for k in 0u32..10u32 {
++            v_transforms[vbase + k as usize] = 0.0f32;
++        }
++        for k in 0u32..comptime![num_sh_coeffs(sh_degree) * 3u32] {
++            v_coeffs[(coeff_base + k) as usize] = 0.0f32;
++        }
+     }
+     v_raw_opac[row as usize] = 0.0f32;
+     v_refine_weight[row as usize] = 0.0f32;
+@@ -122,6 +125,10 @@ fn write_zero_row(
+ /// Outputs are compact with a zero row in front: row 0 is what culled splats
+ /// gather through `compact_from_global`, visible splat `compact_gid` owns row
+ /// `compact_gid + 1`. Every row is written, so the buffers need no fill.
++///
++/// Mac-Splat: with `opacity_only` the kernel writes only `v_raw_opac` and `v_refine_weight` and leaves
++/// `v_transforms` and `v_coeffs` unwritten. The caller uses it only when no gradient flows to the transforms or the
++/// SH coefficients (e.g. the free-space render, whose transforms are detached), and must not read those buffers.
+ #[cube(launch)]
+ #[allow(clippy::too_many_arguments)]
+ pub fn project_backwards_kernel(
+@@ -141,6 +148,7 @@ pub fn project_backwards_kernel(
+     #[comptime] sh_degree: u32,
+     #[comptime] camera_model: CameraModel,
+     #[comptime] geometry_channels: u32,
++    #[comptime] opacity_only: bool,
+ ) {
+     let row = ABSOLUTE_POS as u32;
+     if row > u.num_visible {
+@@ -154,6 +162,7 @@ pub fn project_backwards_kernel(
+             v_refine_weight,
+             row,
+             sh_degree,
++            opacity_only,
+         );
+         terminate!();
+     }
+@@ -207,6 +216,7 @@ pub fn project_backwards_kernel(
+             v_refine_weight,
+             row,
+             sh_degree,
++            opacity_only,
+         );
+         terminate!();
+     }
+@@ -229,18 +239,6 @@ pub fn project_backwards_kernel(
+     let scale = floor.scale;
+     let ratio_sq = floor.ratio_sq;
+ 
+-    // viewdir + SH VJP. d(normalize(u))/du = (I - vv^T)/|u|, so
+-    // v_u = (v_v - v * (v · v_v)) / |u|.
+-    let u_world = mean.sub(u.camera_pos());
+-    let u_len = u_world.length();
+-    let v = u_world.scale(1.0f32 / u_len);
+-    let coeff_base = global_gid * comptime![num_sh_coeffs(sh_degree) * 3u32];
+-    let v_color = Vec3A::new(v_color_r, v_color_g, v_color_b);
+-    sh_coeffs_to_color_vjp(v_coeffs, coeff_out_base, sh_degree, v, v_color);
+-    let v_v_sh = sh_color_viewdir_vjp(sh_coeffs, coeff_base, sh_degree, v, v_color);
+-    let v_dot_vv = v.dot(v_v_sh);
+-    let v_mean_from_sh = v_v_sh.sub(v.scale(v_dot_vv)).scale(1.0f32 / u_len);
+-
+     let mean_c = world_to_cam(mean, u);
+ 
+     let r = quat.to_mat3();
+@@ -257,6 +255,23 @@ pub fn project_backwards_kernel(
+     let refine_clean = select(is_finite_f32(v_refine_in), v_refine_in, 0.0f32);
+     v_refine_weight[row as usize] = clamp(refine_clean, 0.0f32, 1.0e32f32);
+ 
++    if comptime![opacity_only] {
++        terminate!();
++    }
++
++    // viewdir + SH VJP. d(normalize(u))/du = (I - vv^T)/|u|, so
++    // v_u = (v_v - v * (v · v_v)) / |u|.
++    let u_world = mean.sub(u.camera_pos());
++    let u_len = u_world.length();
++    let v = u_world.scale(1.0f32 / u_len);
++    let coeff_base = global_gid * comptime![num_sh_coeffs(sh_degree) * 3u32];
++    let v_color = Vec3A::new(v_color_r, v_color_g, v_color_b);
++    sh_coeffs_to_color_vjp(v_coeffs, coeff_out_base, sh_degree, v, v_color);
++    let v_v_sh = sh_color_viewdir_vjp(sh_coeffs, coeff_base, sh_degree, v, v_color);
++    let v_dot_vv = v.dot(v_v_sh);
++    let v_mean_from_sh = v_v_sh.sub(v.scale(v_dot_vv)).scale(1.0f32 / u_len);
++
++
+     let conic_inv = cov.inverse();
+     let v_inv = Sym2 {
+         c00: v_conics_x,
+diff --git a/crates/brush-render/src/bwd/render_bwd.rs b/crates/brush-render/src/bwd/render_bwd.rs
+index cda2458..333f361 100644
+--- a/crates/brush-render/src/bwd/render_bwd.rs
++++ b/crates/brush-render/src/bwd/render_bwd.rs
+@@ -117,6 +117,7 @@ impl SplatBwdOps for CubeBackend {
+         project_uniforms: ProjectUniforms,
+         render_mode: SplatRenderMode,
+         v_combined: FloatTensor<Self>,
++        opacity_only: bool,
+     ) -> SplatGrads<Self> {
+         let _span = tracing::trace_span!("project_bwd").entered();
+ 
+@@ -166,6 +167,7 @@ impl SplatBwdOps for CubeBackend {
+                 project_uniforms.sh_degree,
+                 project_uniforms.camera_model,
+                 geometry_channels as u32,
++                opacity_only,
+             );
+         });
+ 
+diff --git a/crates/brush-train/src/geometry.rs b/crates/brush-train/src/geometry.rs
+index 377e9c1..03b6155 100644
+--- a/crates/brush-train/src/geometry.rs
++++ b/crates/brush-train/src/geometry.rs
+@@ -275,7 +275,13 @@ pub(crate) async fn free_space_opacity(
+     channels: burn::tensor::TensorData,
+ ) -> Tensor<1> {
+     use burn::module::Param;
+-    splats.transforms = Param::initialized(splats.transforms.id, splats.transforms.val().detach());
++    // Mac-Splat: burn's `detach()` keeps `require_grad` on the new leaf, so the backward still computed (and then
++    // dropped) every transform and SH gradient. Clearing it lets the render use the opacity-only backward. The
++    // gradients that reach the real splats are unchanged: the detached leaf was never connected to them.
++    splats.transforms = Param::initialized(
++        splats.transforms.id,
++        splats.transforms.val().detach().set_require_grad(false),
++    );
+     let means = splats.means();
+     let device = means.device();
+     let vector = |v: glam::Vec3| Tensor::<1>::from_floats(v.to_array(), &device).reshape([1, 3]);
