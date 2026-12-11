@@ -2935,6 +2935,10 @@ impl PipelineRunner {
         c: &mut InputCheckpoint,
         accel: &crate::engines::ColmapAccelerationStatus,
     ) -> Result<()> {
+        // Mac-Splat (#27): MoGe-2 on the raw frames while COLMAP uses the CPU.
+        if state.panorama.is_none() && legacy_source_alpha_channel(state) != Some(true) {
+            self.start_moge_prefetch(paths);
+        }
         if state.features_complete {
             return Ok(());
         }

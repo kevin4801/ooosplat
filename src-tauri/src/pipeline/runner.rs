@@ -869,8 +869,16 @@ impl PipelineRunner {
     }
 
 /// Mac-Splat (#27): start the MoGe-2 raw-frame prefetch beside COLMAP (it decides itself whether it applies).
-    fn start_moge_prefetch(&self, paths: &ProjectPaths) {
+    pub(super) fn start_moge_prefetch(&self, paths: &ProjectPaths) {
         let (route, hardware) = (self.geometry_admission.clone(), self.resolved_hardware());
+        super::geometry_supervision::log(
+            &paths.logs.join("geometry.log"),
+            format!(
+                "MoGe-2 raw-frame prefetch starting (route={} hardware={})",
+                route.is_some(),
+                hardware.as_ref().map(|h| h.device_name.as_str()).unwrap_or("none")
+            ),
+        );
         let mut slot = self.moge_prefetch.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
             return;
