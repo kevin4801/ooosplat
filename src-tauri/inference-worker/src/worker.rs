@@ -232,6 +232,32 @@ fn run_model(
     output_root: &Path,
     runtime: &Runtime,
 ) -> Result<()> {
+    let load = || -> Result<moge2::Moge2> {
+        let setup = std::time::Instant::now();
+        let model = moge2::Moge2::new(
+            runtime,
+            graphs
+                .get("geometry")
+                .ok_or_else(|| error("Missing graph"))?,
+        )?;
+        eprintln!("moge_session_ms={}", setup.elapsed().as_millis());
+        Ok(model)
+    };
+    let verified = |root: &Path, name: &str, sha: &str| -> Result<PathBuf> {
+        let source = root.join(relative_name(name)?).canonicalize()?;
+        if !source.starts_with(root) || sha256(&source)? != sha {
+            return Err(error("Inference source changed"));
+        }
+        Ok(source)
+    };
+    let complete = |index: usize, total: usize, identity: &str| -> Result<()> {
+        println!(
+            "{}",
+            serde_json::json!({"version":PROTOCOL_VERSION,"jobId":request.job_id,"event":"imageComplete","current":index+1,"total":total,"mapIdentity":identity})
+        );
+        io::stdout().flush()?;
+        Ok(())
+    };
     match &request.model {
         ModelRequest::Moge2 { images, normals } => {
             if request.model_id != MOGE2_MODEL_ID || images.is_empty() {
@@ -244,95 +270,207 @@ fn run_model(
                     return Err(error("Invalid inference view"));
                 }
             }
-            let setup = std::time::Instant::now();
-            let mut model = moge2::Moge2::new(
-                runtime,
-                graphs
-                    .get("geometry")
-                    .ok_or_else(|| error("Missing graph"))?,
-            )?;
-            eprintln!("moge_session_ms={}", setup.elapsed().as_millis());
+            let raw = match &request.raw_source {
+                Some(raw) => {
+                    if !raw.camera.valid() || images.iter().any(|i| !raw.frames.contains_key(&i.name)) {
+                        return Err(error("Invalid raw-frame inference source"));
+                    }
+                    Some((raw, raw.input_root.canonicalize()?, raw.cache_root.canonicalize().ok()))
+                }
+                None => None,
+            };
+            let mut model = None;
             for (index, image) in images.iter().enumerate() {
                 let identity = image_identity(request, image, *normals)?;
                 if read_receipt(request, image, *normals)?.is_none() {
-                    let source = input_root
-                        .join(relative_name(&image.name)?)
-                        .canonicalize()?;
-                    if !source.starts_with(input_root) || sha256(&source)? != image.sha256 {
-                        return Err(error("Inference source changed"));
+                    // The training image binds the receipt even when the network sees its raw frame.
+                    let source = verified(input_root, &image.name, &image.sha256)?;
+                    let maps = if let Some((raw, raw_root, cache_root)) = &raw {
+                        let frame = &raw.frames[&image.name];
+                        let (width, height) = (raw.camera.width, raw.camera.height);
+                        let cached = cache_root
+                            .as_ref()
+                            .map(|root| root.join(raw_identity(request, frame, width, height).unwrap_or_default()))
+                            .and_then(|dir| read_raw_receipt(&dir).ok().flatten());
+                        let maps = match cached {
+                            Some(maps) => maps,
+                            None => {
+                                let frame_path = verified(raw_root, &frame.name, &frame.sha256)?;
+                                let model = match &mut model {
+                                    Some(model) => model,
+                                    None => model.insert(load()?),
+                                };
+                                let start = std::time::Instant::now();
+                                let maps = model
+                                    .predict_raw(&frame_path, width, height, &runtime.trace)
+                                    .map_err(|e| webgpu::execution_error(request.device, e))?;
+                                if let Some(backend) = &runtime.webgpu {
+                                    backend.verify_execution(&mut model.session, &request.job_id)?;
+                                }
+                                eprintln!("moge_prediction_ms={}", start.elapsed().as_millis());
+                                if sha256(&frame_path)? != frame.sha256 {
+                                    return Err(error("Inference source changed during inference"));
+                                }
+                                maps
+                            }
+                        };
+                        maps.finalize(raw.camera, image.camera, *normals)?
+                    } else {
+                        let model = match &mut model {
+                            Some(model) => model,
+                            None => model.insert(load()?),
+                        };
+                        let start = std::time::Instant::now();
+                        let maps = model
+                            .predict(&source, image.camera, *normals, &runtime.trace)
+                            .map_err(|e| webgpu::execution_error(request.device, e))?;
+                        if let Some(backend) = &runtime.webgpu {
+                            backend.verify_execution(&mut model.session, &request.job_id)?;
+                        }
+                        eprintln!("moge_prediction_ms={}", start.elapsed().as_millis());
+                        maps
+                    };
+                    if sha256(&source)? != image.sha256 {
+                        return Err(error("Inference source changed during inference"));
                     }
+                    write_maps(output_root, &identity, maps)?;
+                }
+                complete(index, images.len(), &identity)?;
+            }
+        }
+        ModelRequest::Moge2Raw { frames, width, height } => {
+            if request.model_id != MOGE2_MODEL_ID
+                || frames.is_empty()
+                || request.raw_source.is_some()
+                || *width == 0
+                || *height == 0
+            {
+                return Err(error("Invalid raw-frame MoGe-2 request"));
+            }
+            let mut seen = std::collections::HashSet::new();
+            for frame in frames {
+                relative_name(&frame.name)?;
+                if !seen.insert(&frame.name) {
+                    return Err(error("Invalid raw frame"));
+                }
+            }
+            let mut model = None;
+            for (index, frame) in frames.iter().enumerate() {
+                let identity = raw_identity(request, frame, *width, *height)?;
+                if read_raw_receipt(&output_root.join(&identity))?.is_none() {
+                    let source = verified(input_root, &frame.name, &frame.sha256)?;
+                    let model = match &mut model {
+                        Some(model) => model,
+                        None => model.insert(load()?),
+                    };
                     let start = std::time::Instant::now();
                     let maps = model
-                        .predict(&source, image.camera, *normals, &runtime.trace)
+                        .predict_raw(&source, *width, *height, &runtime.trace)
                         .map_err(|e| webgpu::execution_error(request.device, e))?;
                     if let Some(backend) = &runtime.webgpu {
                         backend.verify_execution(&mut model.session, &request.job_id)?;
                     }
                     eprintln!("moge_prediction_ms={}", start.elapsed().as_millis());
-                    if sha256(&source)? != image.sha256 {
+                    if sha256(&source)? != frame.sha256 {
                         return Err(error("Inference source changed during inference"));
                     }
-                    let dest = output_root.join(&identity);
-                    let temporary = output_root.join(format!(
-                        "{identity}.partial-{}-{}",
-                        std::process::id(),
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)?
-                            .as_nanos()
-                    ));
-                    std::fs::create_dir(&temporary)?;
-                    let depth_path = temporary.join("depth.png");
-                    maps.depth.save(&depth_path)?;
-                    std::fs::OpenOptions::new()
-                        .write(true)
-                        .open(&depth_path)?
-                        .sync_all()?;
-                    let depth = MapFile {
-                        sha256: sha256(&depth_path)?,
-                        width: maps.depth.width(),
-                        height: maps.depth.height(),
-                    };
-                    let normal = if let Some(normals) = maps.normal {
-                        let path = temporary.join("normal.png");
-                        normals.save(&path)?;
-                        std::fs::OpenOptions::new()
-                            .write(true)
-                            .open(&path)?
-                            .sync_all()?;
-                        Some(MapFile {
-                            sha256: sha256(&path)?,
-                            width: normals.width(),
-                            height: normals.height(),
-                        })
-                    } else {
-                        None
-                    };
-                    let receipt = ImageReceipt {
-                        version: PROTOCOL_VERSION,
-                        input_identity: identity.clone(),
-                        depth,
-                        normal,
-                    };
-                    let mut file = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(temporary.join("receipt.json"))?;
-                    serde_json::to_writer(&mut file, &receipt)?;
-                    file.flush()?;
-                    file.sync_all()?;
-                    drop(file);
-                    if dest.exists() {
-                        return Err(error("Inference receipt destination already exists"));
-                    }
-                    std::fs::rename(temporary, dest)?;
+                    let temporary = partial_dir(output_root, &identity)?;
+                    maps.write(&temporary.join("raw.bin"))?;
+                    let receipt = serde_json::json!({"version": MOGE2_RAW_VERSION, "sha256": sha256(&temporary.join("raw.bin"))?});
+                    write_receipt_file(&temporary.join("receipt.json"), &receipt)?;
+                    publish(temporary, &output_root.join(&identity))?;
                 }
-                println!(
-                    "{}",
-                    serde_json::json!({"version":PROTOCOL_VERSION,"jobId":request.job_id,"event":"imageComplete","current":index+1,"total":images.len(),"mapIdentity":identity})
-                );
-                io::stdout().flush()?;
+                complete(index, frames.len(), &identity)?;
             }
         }
     }
     Ok(())
+}
+
+/// A prefetched raw map, verified against its receipt; None if absent.
+fn read_raw_receipt(dir: &Path) -> Result<Option<moge2::RawMaps>> {
+    let file = match std::fs::File::open(dir.join("receipt.json")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if file.metadata()?.len() > 4096 {
+        return Err(error("Oversized raw inference receipt"));
+    }
+    let receipt: serde_json::Value = serde_json::from_reader(file)?;
+    if receipt["version"] != MOGE2_RAW_VERSION
+        || receipt["sha256"].as_str() != Some(sha256(&dir.join("raw.bin"))?.as_str())
+    {
+        return Err(error("Invalid raw inference receipt"));
+    }
+    moge2::RawMaps::read(&dir.join("raw.bin")).map(Some)
+}
+
+fn partial_dir(output_root: &Path, identity: &str) -> Result<PathBuf> {
+    let temporary = output_root.join(format!(
+        "{identity}.partial-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    std::fs::create_dir(&temporary)?;
+    Ok(temporary)
+}
+
+fn write_receipt_file(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    serde_json::to_writer(&mut file, value)?;
+    file.flush()?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn publish(temporary: PathBuf, dest: &Path) -> Result<()> {
+    if dest.exists() {
+        return Err(error("Inference receipt destination already exists"));
+    }
+    std::fs::rename(temporary, dest)?;
+    Ok(())
+}
+
+fn write_maps(output_root: &Path, identity: &str, maps: moge2::Maps) -> Result<()> {
+    let temporary = partial_dir(output_root, identity)?;
+    let depth_path = temporary.join("depth.png");
+    maps.depth.save(&depth_path)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&depth_path)?
+        .sync_all()?;
+    let depth = MapFile {
+        sha256: sha256(&depth_path)?,
+        width: maps.depth.width(),
+        height: maps.depth.height(),
+    };
+    let normal = if let Some(normals) = maps.normal {
+        let path = temporary.join("normal.png");
+        normals.save(&path)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .sync_all()?;
+        Some(MapFile {
+            sha256: sha256(&path)?,
+            width: normals.width(),
+            height: normals.height(),
+        })
+    } else {
+        None
+    };
+    let receipt = ImageReceipt {
+        version: PROTOCOL_VERSION,
+        input_identity: identity.to_owned(),
+        depth,
+        normal,
+    };
+    write_receipt_file(&temporary.join("receipt.json"), &receipt)?;
+    publish(temporary, &output_root.join(identity))
 }

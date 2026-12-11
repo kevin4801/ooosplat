@@ -213,7 +213,9 @@ fn verify_frozen_inference_views(
                 return Err(invalid("Oversized saved MoGe request"));
             }
             let req: inference::Request = serde_json::from_reader(file)?;
-            let inference::ModelRequest::Moge2 { images, normals } = req.model;
+            let inference::ModelRequest::Moge2 { images, normals } = req.model else {
+                return Err(invalid("Unexpected saved MoGe request kind"));
+            };
             if req.job_id != job
                 || uuid::Uuid::parse_str(job).is_err()
                 || req.version != inference::PROTOCOL_VERSION

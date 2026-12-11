@@ -12,6 +12,7 @@ pub(crate) mod feature_input;
 pub mod generation_policy;
 pub(crate) mod geometry_compute;
 pub mod geometry_supervision;
+pub(crate) mod moge_prefetch;
 pub mod input_admission;
 pub mod input_discovery;
 pub mod inputs;

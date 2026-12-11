@@ -374,6 +374,16 @@ impl PipelineRunner {
         compute.policy = state.generation_policy.and_then(|p| p.geometry_view_policy);
         compute.backend = checkpoint.compute_backend;
         self.events.training_substage("trainingPreparation");
+        // Mac-Splat (#27): let the raw-frame prefetch finish, then use its outputs when the lens model allows it.
+        self.finish_moge_prefetch().await;
+        let raw_plan = if checkpoint.effective.needs_depth() {
+            let (authority, frames, erp) = (authority.to_owned(), paths.frames.clone(), derived.has_erp);
+            supervision::blocking(move || crate::pipeline::moge_prefetch::plan(&authority, &frames, erp))
+                .await
+                .unwrap_or(None)
+        } else {
+            None
+        };
         let prepared = match Box::pin(supervision::prepare(
             &checkpoint,
             &paths.project,
@@ -393,10 +403,18 @@ impl PipelineRunner {
             Some(&self.events),
             strict_raster,
             &compute,
+            raw_plan.as_ref(),
         ))
         .await?
         {
-            supervision::Preparation::Ready(value) => value,
+            supervision::Preparation::Ready(value) => {
+                // The maps are installed and content-bound; the prefetched network outputs are no longer needed.
+                let cache = paths.project.join(crate::pipeline::moge_prefetch::CACHE);
+                if tokio::fs::try_exists(&cache).await.unwrap_or(false) {
+                    let _ = tokio::fs::remove_dir_all(&cache).await;
+                }
+                value
+            }
             supervision::Preparation::Isolated(failure) => return Ok(Some(failure)),
             supervision::Preparation::CpuRequired { reason, detail } => {
                 // GPU->CPU selection belongs to the preflight, not to
@@ -995,6 +1013,7 @@ mod real_smoke {
                 None,
                 true,
                 &crate::pipeline::geometry_compute::Context::default(),
+                None,
             )
             .await
             .unwrap()

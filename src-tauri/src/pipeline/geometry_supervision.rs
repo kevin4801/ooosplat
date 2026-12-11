@@ -1106,7 +1106,32 @@ fn verify_pack_model(root: &Path, resources: &inference::Resources) -> Result<()
     Ok(())
 }
 
-fn inference_environment(
+/// Mac-Splat: the verified worker, ORT runtime and WebGPU plugin directory of a resource pack (shared by the
+/// geometry stage and the raw-frame prefetch).
+pub(super) async fn worker_runtime(manifest: &Path) -> Result<(PathBuf, PathBuf, Option<PathBuf>, bool)> {
+    let manifest = manifest.to_owned();
+    blocking(move || {
+        let resources = read_resource_manifest(&manifest).map_err(inference_error)?;
+        let resource_root = manifest
+            .parent()
+            .ok_or_else(|| geometry::invalid("Missing resource root"))?;
+        let worker = resources
+            .verify_asset(resource_root, &resources.worker)
+            .map_err(inference_error)?;
+        let runtime = resources
+            .verify_asset(resource_root, &resources.runtime)
+            .map_err(inference_error)?;
+        let plugin_dir = resources
+            .webgpu
+            .as_ref()
+            .map(|p| resource_root.join(&p.plugin.path))
+            .and_then(|p| p.parent().map(Path::to_owned));
+        Ok((worker, runtime, plugin_dir, resources.bundled))
+    })
+    .await
+}
+
+pub(super) fn inference_environment(
     runtime: &Path,
     plugin: Option<PathBuf>,
     bundled: bool,
@@ -1258,6 +1283,7 @@ async fn probe_adapter_indices(
                 images: Vec::new(),
                 normals: true,
             },
+            raw_source: None,
         };
         let job = probe_root.join(format!("{}.json", request.job_id));
         crate::project::manager::atomic_write_json(&job, &request).await?;
@@ -1486,6 +1512,7 @@ pub(super) async fn prepare(
     events: Option<&EventSink>,
     strict_raster: bool,
     compute: &super::geometry_compute::Context,
+    raw_plan: Option<&super::moge_prefetch::RawPlan>,
 ) -> Result<Preparation> {
     let cancel = process.child_token();
     geometry::cancelled(&cancel)?;
@@ -1629,6 +1656,21 @@ pub(super) async fn prepare(
         }
         let cache = owned(root, Path::new("work/geometry-inference"))?;
         tokio::fs::create_dir_all(&cache).await?;
+        // Mac-Splat (#26/#27): maps from the raw frames (prefetched during COLMAP when possible).
+        let raw_source = match raw_plan {
+            Some(plan) => super::moge_prefetch::raw_source(plan, &images, root, &cancel).await?,
+            None => None,
+        };
+        if let Some(raw) = &raw_source {
+            log(
+                &logs.join("geometry.log"),
+                format!(
+                    "MoGe-2: raw-frame maps (SIMPLE_RADIAL k={:.4}, {} views)",
+                    raw.camera.k,
+                    raw.frames.len()
+                ),
+            );
+        }
         let request = std::sync::Arc::new(inference::Request {
             version: inference::PROTOCOL_VERSION,
             job_id: uuid::Uuid::new_v4().to_string(),
@@ -1643,6 +1685,7 @@ pub(super) async fn prepare(
                 images: images.clone(),
                 normals: effective.orientation,
             },
+            raw_source,
         });
         let mut first_missing = None;
         for (i, image) in images.iter().enumerate() {

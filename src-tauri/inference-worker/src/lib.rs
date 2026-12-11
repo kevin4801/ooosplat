@@ -239,6 +239,86 @@ pub enum ModelRequest {
         images: Vec<ImageInput>,
         normals: bool,
     },
+    /// Mac-Splat (benchmark #26): run the network on raw frames before the lens model is known and keep its
+    /// unencoded output in `outputRoot/<raw_identity>` for a later `Moge2` request with a [`RawSource`].
+    Moge2Raw {
+        frames: Vec<RawFrame>,
+        width: u32,
+        height: u32,
+    },
+}
+
+/// Version of the raw-frame path: prefetch file layout, shift recovery on the raw grid, and the warp.
+pub const MOGE2_RAW_VERSION: u32 = 1;
+
+/// COLMAP SIMPLE_RADIAL camera of the raw frames.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SimpleRadial {
+    pub width: u32,
+    pub height: u32,
+    #[serde(with = "exact_f64")]
+    pub f: f64,
+    #[serde(with = "exact_f64")]
+    pub cx: f64,
+    #[serde(with = "exact_f64")]
+    pub cy: f64,
+    #[serde(with = "exact_f64")]
+    pub k: f64,
+}
+
+impl SimpleRadial {
+    pub fn valid(self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.f > 0.0
+            && [self.f, self.cx, self.cy, self.k].into_iter().all(f64::is_finite)
+    }
+
+    /// Distorted pixel coordinates of a normalised undistorted ray.
+    pub fn distort(self, x: f64, y: f64) -> (f64, f64) {
+        let d = 1.0 + self.k * (x * x + y * y);
+        (self.f * x * d + self.cx, self.f * y * d + self.cy)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RawFrame {
+    /// Safe relative name in the raw-frame directory.
+    pub name: String,
+    pub sha256: String,
+}
+
+/// Mac-Splat (benchmark #26): the training images were undistorted from these raw frames. The worker runs MoGe-2 on
+/// each image's raw frame, or reuses a matching prefetch from `cache_root`, recovers the depth shift with the raw
+/// camera, and resamples the maps into the image's grid. Camera-space depth and normals don't change under
+/// undistortion; the network only sees the distorted image.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RawSource {
+    pub input_root: PathBuf,
+    pub cache_root: PathBuf,
+    pub camera: SimpleRadial,
+    /// Training image name -> raw frame.
+    pub frames: BTreeMap<String, RawFrame>,
+}
+
+/// Prefetch identity of one raw frame's network output (independent of the lens model).
+pub fn raw_identity(request: &Request, frame: &RawFrame, width: u32, height: u32) -> Result<String> {
+    identity(&(
+        PROTOCOL_VERSION,
+        MOGE2_RAW_VERSION,
+        &request.resource_sha256,
+        &request.model_id,
+        request.device,
+        &request.expected_adapter,
+        frame,
+        width,
+        height,
+        MOGE2_MAX_EDGE,
+        MOGE2_TOKENS,
+    ))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -257,6 +337,8 @@ pub struct Request {
     pub input_root: PathBuf,
     pub output_root: PathBuf,
     pub model: ModelRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_source: Option<RawSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -508,9 +590,20 @@ pub fn image_identity(request: &Request, image: &ImageInput, normals: bool) -> R
         MOGE2_TOKENS,
     );
     // Do not change the hash of existing development/CPU map receipts.
-    match &request.expected_adapter {
-        Some(name) => identity(&(legacy, name)),
-        None => identity(&legacy),
+    let base = match &request.expected_adapter {
+        Some(name) => identity(&(legacy, name))?,
+        None => identity(&legacy)?,
+    };
+    // Raw-frame maps are a different computation: bind the lens model and the raw frame, never the directories.
+    match &request.raw_source {
+        None => Ok(base),
+        Some(raw) => {
+            let frame = raw
+                .frames
+                .get(&image.name)
+                .ok_or_else(|| error("Missing raw frame for inference image"))?;
+            identity(&(base, MOGE2_RAW_VERSION, raw.camera, frame))
+        }
     }
 }
 
@@ -658,6 +751,7 @@ mod tests {
                 images: vec![view.clone()],
                 normals: true,
             },
+            raw_source: None,
         };
         let legacy = identity(&(
             PROTOCOL_VERSION,

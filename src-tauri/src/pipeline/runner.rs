@@ -728,6 +728,8 @@ pub struct PipelineRunner {
     current_acceleration: Arc<std::sync::Mutex<Option<crate::engines::ColmapAccelerationStatus>>>,
     gpu_selection: Option<crate::engines::gpu_selection::GpuSelection>,
     geometry_admission: Option<super::geometry_supervision::capability::Route>,
+    /// Mac-Splat: MoGe-2 raw-frame prefetch running beside COLMAP (see `moge_prefetch`).
+    moge_prefetch: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     resolved_hardware:
         Arc<std::sync::Mutex<Option<crate::engines::gpu_selection::ResolvedHardwarePlan>>>,
     automatic_retry_this_run: AtomicBool,
@@ -839,6 +841,7 @@ impl PipelineRunner {
             current_acceleration: Arc::new(std::sync::Mutex::new(None)),
             gpu_selection: None,
             geometry_admission: None,
+            moge_prefetch: std::sync::Mutex::new(None),
             resolved_hardware: Arc::new(std::sync::Mutex::new(None)),
             automatic_retry_this_run: AtomicBool::new(false),
             elapsed_offset_ms: AtomicU64::new(0),
@@ -865,7 +868,43 @@ impl PipelineRunner {
         self
     }
 
-    pub(crate) fn with_geometry_admission(
+/// Mac-Splat (#27): start the MoGe-2 raw-frame prefetch beside COLMAP when geometry assistance was admitted.
+    fn start_moge_prefetch(&self, paths: &ProjectPaths) {
+        let Some(route) = self.geometry_admission.clone() else {
+            return;
+        };
+        let mut slot = self.moge_prefetch.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        let (brush, project, frames, logs, cancel) = (
+            self.engines.brush.clone(),
+            paths.project.clone(),
+            paths.frames.clone(),
+            paths.logs.clone(),
+            self.process_manager.child_token(),
+        );
+        *slot = Some(tokio::spawn(async move {
+            if let Err(error) =
+                super::moge_prefetch::run(route, brush, project, frames, logs.clone(), cancel).await
+            {
+                super::geometry_supervision::log(
+                    &logs.join("geometry.log"),
+                    format!("MoGe-2 raw-frame prefetch skipped: {error}"),
+                );
+            }
+        }));
+    }
+
+    /// Wait for the prefetch (if any) before the geometry stage uses the GPU; it never fails the run.
+    pub(super) async fn finish_moge_prefetch(&self) {
+        let handle = self.moge_prefetch.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = handle {
+            let _ = handle.await;
+        }
+    }
+
+        pub(crate) fn with_geometry_admission(
         mut self,
         admission: Option<super::geometry_supervision::capability::Route>,
     ) -> Self {
@@ -4949,6 +4988,9 @@ impl PipelineRunner {
 
         let backend_label = if acceleration.use_gpu() { "GPU" } else { "CPU" };
         let gpu_index = acceleration.gpu_index();
+        if state.panorama.is_none() && !prepared.has_alpha {
+            self.start_moge_prefetch(paths);
+        }
         if state.features_complete {
             self.events.stage(
                 PipelineStage::ExtractingFeatures,

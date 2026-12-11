@@ -43,9 +43,49 @@ impl Moge2 {
         camera: Pinhole,
         normals: bool,
     ) -> Result<Maps> {
-        let scale = (MOGE2_MAX_EDGE as f64 / camera.width.max(camera.height) as f64).min(1.0);
-        let w = (camera.width as f64 * scale).round().max(1.0) as u32;
-        let h = (camera.height as f64 * scale).round().max(1.0) as u32;
+        let out = self.infer(&image, camera.width, camera.height, normals)?;
+        let sx = out.width as f64 / camera.width as f64;
+        let sy = out.height as f64 / camera.height as f64;
+        let camera = Pinhole {
+            width: out.width,
+            height: out.height,
+            fx: camera.fx * sx,
+            fy: camera.fy * sy,
+            cx: camera.cx * sx,
+            cy: camera.cy * sy,
+        };
+        encode_maps(camera, &out.points, &out.valid, out.normal.as_deref())
+    }
+
+    /// Mac-Splat (benchmark #26): the network output of a raw frame, kept unencoded because the lens model that the
+    /// depth shift needs is not known yet.
+    pub fn predict_raw(
+        &mut self,
+        source: &Path,
+        width: u32,
+        height: u32,
+        trace: &super::NativeTrace,
+    ) -> Result<RawMaps> {
+        let image = image::ImageReader::open(source)?
+            .with_guessed_format()?
+            .decode()?;
+        if (image.width(), image.height()) != (width, height) {
+            return Err(error("Raw frame size mismatch"));
+        }
+        let out = trace.call(NativeStage::Prediction, || {
+            self.infer(&image, width, height, true)
+        })?;
+        Ok(RawMaps::from_network(&out))
+    }
+
+    fn infer(
+        &mut self,
+        image: &image::DynamicImage,
+        width: u32,
+        height: u32,
+        normals: bool,
+    ) -> Result<Network> {
+        let (w, h) = model_grid(width, height);
         let rgba = image::imageops::resize(&image.to_rgba8(), w, h, FilterType::Triangle);
         let n = (w as usize) * (h as usize);
         let mut rgb = vec![0.0f32; n * 3];
@@ -80,7 +120,7 @@ impl Moge2 {
             if shape.as_ref() != [1, i64::from(h), i64::from(w), 3] {
                 return Err(error("Unexpected MoGe normal dimensions"));
             }
-            Some(values)
+            Some(values.to_vec())
         } else {
             None
         };
@@ -95,17 +135,205 @@ impl Moge2 {
                     && points[i * 3..i * 3 + 3].iter().all(|v| v.is_finite())
             })
             .collect::<Vec<_>>();
-        let sx = w as f64 / camera.width as f64;
-        let sy = h as f64 / camera.height as f64;
-        let camera = Pinhole {
+        Ok(Network {
             width: w,
             height: h,
-            fx: camera.fx * sx,
-            fy: camera.fy * sy,
+            points: points.to_vec(),
+            valid,
+            normal,
+        })
+    }
+}
+
+/// Network grid for an input of this size (the long edge is limited to `MOGE2_MAX_EDGE`).
+pub fn model_grid(width: u32, height: u32) -> (u32, u32) {
+    let scale = (MOGE2_MAX_EDGE as f64 / width.max(height) as f64).min(1.0);
+    (
+        (width as f64 * scale).round().max(1.0) as u32,
+        (height as f64 * scale).round().max(1.0) as u32,
+    )
+}
+
+struct Network {
+    width: u32,
+    height: u32,
+    points: Vec<f32>,
+    valid: Vec<bool>,
+    normal: Option<Vec<f32>>,
+}
+
+/// Shift-recovery sample positions of `recover_shift` on a w x h grid, in its iteration order.
+fn sample_positions(w: usize, h: usize) -> impl Iterator<Item = usize> {
+    (0..h)
+        .step_by(h.div_ceil(64).max(1))
+        .flat_map(move |y| (0..w).step_by(w.div_ceil(64).max(1)).map(move |x| y * w + x))
+}
+
+fn encode_normal(v: [f32; 3]) -> Option<[u8; 3]> {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if !length.is_finite() || length <= 0.0 {
+        return None;
+    }
+    Some(v.map(|c| ((c / length + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8))
+}
+
+/// Mac-Splat (benchmark #26): what a raw frame's map needs once the lens model is known. Everything that does not
+/// depend on the camera is final; z and the sampled x/y feed `recover_shift` and `encode_maps` unchanged.
+pub struct RawMaps {
+    pub width: u32,
+    pub height: u32,
+    /// Point-map z, NaN where invalid.
+    pub z: Vec<f32>,
+    /// Point-map x/y at `sample_positions`.
+    pub xy: Vec<[f32; 2]>,
+    /// Encoded normals; `encode_maps` clears them where the depth is invalid.
+    pub normal: Vec<u8>,
+}
+
+const RAW_MAGIC: &[u8; 8] = b"MOGERAW1";
+
+impl RawMaps {
+    fn from_network(out: &Network) -> Self {
+        let (w, h) = (out.width as usize, out.height as usize);
+        let n = w * h;
+        let z = (0..n)
+            .map(|i| if out.valid[i] { out.points[i * 3 + 2] } else { f32::NAN })
+            .collect();
+        let xy = sample_positions(w, h)
+            .map(|i| [out.points[i * 3], out.points[i * 3 + 1]])
+            .collect();
+        let normal = out.normal.as_ref().map_or(vec![0; n * 3], |nrm| {
+            (0..n)
+                .flat_map(|i| {
+                    encode_normal([nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2]]).unwrap_or([0; 3])
+                })
+                .collect()
+        });
+        Self { width: out.width, height: out.height, z, xy, normal }
+    }
+
+    pub fn write(&self, path: &Path) -> Result<()> {
+        let mut bytes = Vec::with_capacity(16 + self.z.len() * 7 + self.xy.len() * 8);
+        bytes.extend_from_slice(RAW_MAGIC);
+        bytes.extend_from_slice(&self.width.to_le_bytes());
+        bytes.extend_from_slice(&self.height.to_le_bytes());
+        self.z.iter().for_each(|v| bytes.extend_from_slice(&v.to_le_bytes()));
+        self.xy.iter().flatten().for_each(|v| bytes.extend_from_slice(&v.to_le_bytes()));
+        bytes.extend_from_slice(&self.normal);
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+        std::io::Write::write_all(&mut file, &bytes)?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    pub fn read(path: &Path) -> Result<Self> {
+        let bytes = std::fs::read(path)?;
+        let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        if bytes.len() < 16 || &bytes[..8] != RAW_MAGIC {
+            return Err(error("Invalid raw MoGe map"));
+        }
+        let (width, height) = (u32_at(8), u32_at(12));
+        let (w, h) = (width as usize, height as usize);
+        if width == 0 || height == 0 || width.max(height) > MOGE2_MAX_EDGE {
+            return Err(error("Invalid raw MoGe map size"));
+        }
+        let n = w * h;
+        let samples = sample_positions(w, h).count();
+        if bytes.len() != 16 + n * 4 + samples * 8 + n * 3 {
+            return Err(error("Invalid raw MoGe map length"));
+        }
+        let f32_at = |o: usize| f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let z = (0..n).map(|i| f32_at(16 + i * 4)).collect();
+        let base = 16 + n * 4;
+        let xy = (0..samples)
+            .map(|i| [f32_at(base + i * 8), f32_at(base + i * 8 + 4)])
+            .collect();
+        let normal = bytes[base + samples * 8..].to_vec();
+        Ok(Self { width, height, z, xy, normal })
+    }
+
+    /// Encode on the raw grid with the raw camera (as a direct run would), then resample into `target`'s model grid.
+    pub fn finalize(&self, camera: SimpleRadial, target: Pinhole, normals: bool) -> Result<Maps> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let n = w * h;
+        let (sx, sy) = (
+            self.width as f64 / camera.width as f64,
+            self.height as f64 / camera.height as f64,
+        );
+        let raw_camera = Pinhole {
+            width: self.width,
+            height: self.height,
+            fx: camera.f * sx,
+            fy: camera.f * sy,
             cx: camera.cx * sx,
             cy: camera.cy * sy,
         };
-        encode_maps(camera, points, &valid, normal)
+        let mut points = vec![0.0f32; n * 3];
+        for (i, z) in self.z.iter().enumerate() {
+            points[i * 3 + 2] = *z;
+        }
+        for (i, xy) in sample_positions(w, h).zip(&self.xy) {
+            points[i * 3] = xy[0];
+            points[i * 3 + 1] = xy[1];
+        }
+        let valid = self.z.iter().map(|z| z.is_finite()).collect::<Vec<_>>();
+        let raw = encode_maps(raw_camera, &points, &valid, None)?;
+        let (tw, th) = model_grid(target.width, target.height);
+        let mut depth = vec![0u16; tw as usize * th as usize];
+        let mut normal = vec![0u8; depth.len() * 3];
+        let src = raw.depth.as_raw();
+        // Bilinear lookup as in benchmark #26's warp (numpy reference): clamp to the last full cell.
+        let cell = |u: f64, max: usize| {
+            let i0 = (u.floor() as i64).clamp(0, max as i64 - 2) as usize;
+            (i0, (u - i0 as f64).clamp(0.0, 1.0))
+        };
+        for ty in 0..th as usize {
+            for tx in 0..tw as usize {
+                let x = ((tx as f64 + 0.5) * target.width as f64 / tw as f64 - target.cx) / target.fx;
+                let y = ((ty as f64 + 0.5) * target.height as f64 / th as f64 - target.cy) / target.fy;
+                let (xr, yr) = camera.distort(x, y);
+                let u = xr * w as f64 / camera.width as f64 - 0.5;
+                let v = yr * h as f64 / camera.height as f64 - 0.5;
+                if !(u >= 0.0 && u <= (w - 1) as f64 && v >= 0.0 && v <= (h - 1) as f64) {
+                    continue;
+                }
+                let ((u0, a), (v0, b)) = (cell(u, w), cell(v, h));
+                let taps = [
+                    (v0 * w + u0, (1.0 - a) * (1.0 - b)),
+                    (v0 * w + u0 + 1, a * (1.0 - b)),
+                    ((v0 + 1) * w + u0, (1.0 - a) * b),
+                    ((v0 + 1) * w + u0 + 1, a * b),
+                ];
+                let coverage: f64 = taps.iter().filter(|(i, _)| src[*i] > 0).map(|(_, wt)| wt).sum();
+                if coverage <= 0.999 {
+                    continue;
+                }
+                let t = ty * tw as usize + tx;
+                let d: f64 = taps.iter().map(|(i, wt)| f64::from(src[*i]) * wt).sum();
+                depth[t] = d.round_ties_even().clamp(1.0, 65535.0) as u16;
+                if normals {
+                    let mut v = [0.0f64; 3];
+                    for (i, wt) in taps {
+                        for c in 0..3 {
+                            v[c] += (f64::from(self.normal[i * 3 + c]) / 127.5 - 1.0) * wt;
+                        }
+                    }
+                    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() + 1e-12;
+                    for c in 0..3 {
+                        normal[t * 3 + c] =
+                            ((v[c] / length + 1.0) * 127.5).round_ties_even().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        Ok(Maps {
+            depth: ImageBuffer::from_raw(tw, th, depth).ok_or_else(|| error("Invalid depth map size"))?,
+            normal: if normals {
+                Some(RgbImage::from_raw(tw, th, normal).ok_or_else(|| error("Invalid RGB normal size"))?)
+            } else {
+                None
+            },
+        })
     }
 }
 
@@ -272,5 +500,51 @@ mod tests {
         let maps = encode_maps(camera, &points, &valid, None).unwrap();
         assert!(maps.depth.get_pixel(0, 0)[0] > 0);
         assert_eq!(maps.depth.get_pixel(7, 0)[0], 65535);
+    }
+
+    /// Without distortion and with identical grids, the raw-frame path must reproduce the direct encoding exactly.
+    #[test]
+    fn raw_frame_path_matches_direct_encoding_without_distortion() {
+        let (w, h) = (96u32, 54u32);
+        let camera = Pinhole { width: w, height: h, fx: 70.0, fy: 70.0, cx: 48.0, cy: 27.0 };
+        let n = (w * h) as usize;
+        let (mut points, mut normal) = (vec![0f32; n * 3], vec![0f32; n * 3]);
+        for i in 0..n {
+            let (x, y) = ((i % w as usize) as f64, (i / w as usize) as f64);
+            let z = 3.0 + 0.02 * x + 0.01 * y;
+            points[i * 3] = ((x + 0.5 - camera.cx) / camera.fx * z) as f32;
+            points[i * 3 + 1] = ((y + 0.5 - camera.cy) / camera.fy * z) as f32;
+            points[i * 3 + 2] = (z - 0.7) as f32;
+            normal[i * 3..i * 3 + 3].copy_from_slice(&[0.1, -0.2 + 0.001 * x as f32, -1.0]);
+        }
+        let valid = (0..n).map(|i| i % 17 != 0).collect::<Vec<_>>();
+        let direct = encode_maps(camera, &points, &valid, Some(&normal)).unwrap();
+        let raw = RawMaps::from_network(&Network {
+            width: w,
+            height: h,
+            points,
+            valid,
+            normal: Some(normal),
+        });
+        let path = tempfile::tempdir().unwrap();
+        raw.write(&path.path().join("raw.bin")).unwrap();
+        let raw = RawMaps::read(&path.path().join("raw.bin")).unwrap();
+        let lens = SimpleRadial { width: w, height: h, f: 70.0, cx: 48.0, cy: 27.0, k: 0.0 };
+        let warped = raw.finalize(lens, camera, true).unwrap();
+        // Depth of every pixel whose bilinear taps are all valid must match bit for bit.
+        let (dd, wd) = (direct.depth.as_raw(), warped.depth.as_raw());
+        let (dn, wn) = (direct.normal.unwrap().into_raw(), warped.normal.unwrap().into_raw());
+        let mut compared = 0;
+        for i in 0..n {
+            if wd[i] != 0 {
+                assert_eq!(wd[i], dd[i], "depth at {i}");
+                // Normals are decoded, renormalised and re-encoded (as in #26's reference warp): one level of slack.
+                for c in 0..3 {
+                    assert!(wn[i * 3 + c].abs_diff(dn[i * 3 + c]) <= 1, "normal at {i}");
+                }
+                compared += 1;
+            }
+        }
+        assert!(compared > n * 8 / 10, "{compared} of {n}");
     }
 }

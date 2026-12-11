@@ -616,6 +616,7 @@ async fn run_image(
             images: vec![image.clone()],
             normals: true,
         },
+        raw_source: None,
     };
     let path = directory.join("request.json");
     crate::project::manager::atomic_write_json(&path, &request)
