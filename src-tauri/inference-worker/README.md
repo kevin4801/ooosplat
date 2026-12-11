@@ -97,6 +97,13 @@ Mode. Linux and Apple Silicon have not passed a hardware acceptance test.
 ## Resources and distribution gate
 
 - Model: [MoGe-2 ViT-B normal ONNX](https://huggingface.co/Ruicheng/moge-2-vitb-normal-onnx/blob/main/model.onnx), 419 MB, SHA-256 `bbf14e07a30f11e69d36ab861590123f5598ababcbc8946a063eb4a966f35a21`.
+- Mac-Splat (macOS only): the bundle ships a mixed-precision conversion of that exact file instead. The image data path
+  runs in fp16; shape arithmetic, LayerNorm parts, Softmax/Exp/Erf and the mask tail stay fp32.
+  - Made at bundle time by `scripts/moge2-mixed-fp16.py` in a venv built only from hash-pinned wheels.
+  - Byte-deterministic: 212 MB, SHA-256 `23a70bd4e45bd5a00f86bce3dbba8ea5fc2d324fc0fd5980f9ed8a151e08ce51`, pinned in
+    `engines/inference-runtime.json` (`conversions`) and in `MOGE2_SHA256`.
+  - `BUILD-INFO.json` records the source graph, script and wheel hashes.
+  - It is about 20% faster on WebGPU/Metal. Maps stay within 0.53% median depth and 0.45° normals of the official graph.
 - Model reference implementation and license notices: [Microsoft MoGe](https://github.com/microsoft/MoGe), [upstream LICENSE](https://github.com/microsoft/MoGe/blob/main/LICENSE).
 - Runtime: [ONNX Runtime](https://github.com/microsoft/onnxruntime), local CPU 1.24 build used for verification; Rust binding `ort = 2.0.0-rc.12` with dynamic loading, API 24. Upstream publishes under MIT with [third-party notices](https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt); verify and retain the notices for the exact distributed binary pack.
 - Brush: local geometry-capable OOOBrush CLI with a separate verified manifest.

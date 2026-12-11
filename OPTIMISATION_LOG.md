@@ -260,3 +260,21 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
     normals 0.45° (noise floor).
   - The residual comes from the encoder matmuls.
 - Mixed fp16 would cut MoGe time by about 27% (~−150 s per project); it needs the user's decision and a PSNR gate.
+
+## OPT-011 — MoGe-2 mixed-precision (fp16) graph on macOS (benchmarks #24, #25)
+- **Problem:** MoGe-2 took ~600 s (15%) per 904-image project on WebGPU/Metal in fp32.
+- **Change:**
+  - `inference-bundle.py prepare` converts the official graph with `scripts/moge2-mixed-fp16.py` in a throwaway venv
+    built only from hash-pinned wheels (`--no-index`). The output is byte-deterministic and pinned at `23a70bd4…`
+    (212 MB) under `conversions.macos-aarch64` in `engines/inference-runtime.json`.
+  - `MOGE2_SHA256` is per target. Windows and Linux keep the official graph.
+  - The image data path runs in fp16. Shape arithmetic, the LayerNorm parts, Softmax/Exp/Erf and the mask tail stay fp32.
+  - The script works around three onnxconverter-common 1.16 defects: subgraph outer-scope renames, cast ordering, and
+    output retyping.
+- **Worker ABAB (150 images, AC):** 576/632 → 462/508 ms/image (−20%).
+- **Maps vs the official graph:** depth 0.53% median (p99 2.1%), normals 0.449° (noise floor 0.45°).
+- **E2E (#25):**
+  - MoGe stage 617.3 → 557.9 s and prediction median 641 → 542 ms, on a hot, charging machine. The unchanged stages
+    ran 8–29% slower than in #21, so the total (4,523 s) is not comparable.
+  - 15k PSNR 32.841 vs 32.831 (#21). **PASS.**
+- **Decision:** KEEP. The user approved the trade-off subject to the PSNR gate.
