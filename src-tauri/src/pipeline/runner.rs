@@ -870,6 +870,15 @@ impl PipelineRunner {
 
 /// Mac-Splat (#27): start the MoGe-2 raw-frame prefetch beside COLMAP (it decides itself whether it applies).
     pub(super) fn start_moge_prefetch(&self, paths: &ProjectPaths) {
+        // Mac-Splat: OOOSPLAT_MOGE_PREFETCH=0 disables the overlap (A/B measurement, troubleshooting). The stage
+        // then computes the raw-frame maps itself.
+        if std::env::var_os("OOOSPLAT_MOGE_PREFETCH").is_some_and(|v| v == "0") {
+            super::geometry_supervision::log(
+                &paths.logs.join("geometry.log"),
+                "MoGe-2 raw-frame prefetch disabled (OOOSPLAT_MOGE_PREFETCH=0)",
+            );
+            return;
+        }
         let (route, hardware) = (self.geometry_admission.clone(), self.resolved_hardware());
         super::geometry_supervision::log(
             &paths.logs.join("geometry.log"),
