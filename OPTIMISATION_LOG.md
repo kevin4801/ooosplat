@@ -301,3 +301,8 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
   - Wall 4,532 → 3,690 s. About 430 s of that is attributable; Brush also ran 380 s faster because the machine was
     cooler (thermal, not this change).
 - **Decision:** KEEP. The user chose this option; the PSNR gate passed.
+- **Correction (#30, clean overnight ABAB, 2026-12-12):** the measured saving is **−93 s wall (−2.3%)**, not −430 s.
+  - Geometry before Brush: 554 → 135 s (−419 s).
+  - The mapper slows down while the prefetch runs: 718 → 963 s (+245 s, the same in both pairs). #28's "≤ 65 s"
+    compared runs across sessions.
+  - Still KEEP. Next: test whether background QoS for the prefetch avoids the mapper slowdown.
