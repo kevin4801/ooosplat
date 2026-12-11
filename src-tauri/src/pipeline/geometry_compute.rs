@@ -1098,6 +1098,95 @@ mod tests {
         println!("Benchmark requests: {}", root.display());
     }
 
+    /// Mac-Splat: replay the CPU free-space and votes schedulers on a finished project and print their times and
+    /// one SHA-256 over all output files, to A/B a kernel change for speed and byte identity.
+    #[test]
+    #[ignore = "read-only source project and an empty output directory required"]
+    fn replay_cpu_free_space_and_votes() {
+        use sha2::{Digest, Sha256};
+        let source = PathBuf::from(std::env::var_os("OOOSPLAT_CPU_GEOMETRY_REPLAY_SOURCE").unwrap());
+        let out = PathBuf::from(std::env::var_os("OOOSPLAT_CPU_GEOMETRY_REPLAY_OUT").unwrap());
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(source.join("state.json")).unwrap()).unwrap();
+        let checkpoint: supervision::GeometryCheckpoint =
+            serde_json::from_value(state["brushTraining"]["geometry"].clone()).unwrap();
+        let prepared = checkpoint.prepared.unwrap();
+        let raw = checkpoint.raw.unwrap();
+        let dataset = supervision::owned(&source, &prepared.dataset_relative).unwrap();
+        let ply = supervision::owned(&source, &raw.relative_path).unwrap();
+        let model =
+            crate::reconstruction::direct_input::read_model(&dataset.join("sparse/0")).unwrap();
+        let views = geometry::views(&model).unwrap();
+        let cal: BTreeMap<String, Calibration> =
+            serde_json::from_slice(&std::fs::read(dataset.join("depth-calibration.json")).unwrap())
+                .unwrap();
+        let token = tokio_util::sync::CancellationToken::new();
+        let mut raster = views.clone();
+        for view in &mut raster {
+            let c = &mut view.camera;
+            let (w, h) = crate::pipeline::splat_budget::training_raster_dimensions(
+                &dataset.join("images").join(&view.name),
+                (c.width, c.height),
+                prepared.max_resolution,
+                &token,
+            )
+            .unwrap();
+            let (sx, sy) = (w as f64 / c.width as f64, h as f64 / c.height as f64);
+            c.width = w;
+            c.height = h;
+            c.fx *= sx;
+            c.cx *= sx;
+            c.fy *= sy;
+            c.cy *= sy;
+        }
+        std::fs::create_dir(&out).unwrap();
+        let policy = Some(inference::geometry_schedule::Policy::Bounded64V2);
+        let digest = |dir: &Path| {
+            let mut files = vec![];
+            let mut stack = vec![dir.to_owned()];
+            while let Some(d) = stack.pop() {
+                for e in std::fs::read_dir(d).unwrap() {
+                    let p = e.unwrap().path();
+                    if p.is_dir() { stack.push(p) } else { files.push(p) }
+                }
+            }
+            files.sort();
+            let mut sha = Sha256::new();
+            for f in &files {
+                sha.update(f.strip_prefix(dir).unwrap().to_string_lossy().as_bytes());
+                sha.update(std::fs::read(f).unwrap());
+            }
+            (files.len(), format!("{:x}", sha.finalize()))
+        };
+        let start = std::time::Instant::now();
+        let mut stats = job::Stats::default();
+        inference::geometry_schedule::free(
+            &inference::geometry_schedule::Scene { activity: None, views: &raster, cal: &cal, dataset: &dataset, policy },
+            &out.join("free"),
+            &mut inference::geometry_schedule::Cpu,
+            &token,
+            |_, _| {},
+            &mut stats,
+        )
+        .unwrap();
+        println!("free_space_ms={} outputs={:?}", start.elapsed().as_millis(), digest(&out.join("free")));
+        let start = std::time::Instant::now();
+        let mut stats = job::Stats::default();
+        std::fs::create_dir(out.join("votes")).unwrap();
+        let maximum = inference::geometry_schedule::votes(
+            &inference::geometry_schedule::Scene { activity: None, views: &views, cal: &cal, dataset: &dataset, policy },
+            &ply,
+            &out.join("votes/votes.bin"),
+            &mut inference::geometry_schedule::Cpu,
+            &token,
+            |_, _| {},
+            &mut stats,
+            inference::geometry_schedule::GUARD_MAX,
+        )
+        .unwrap();
+        println!("votes_ms={} maximum={maximum:?} outputs={:?}", start.elapsed().as_millis(), digest(&out.join("votes")));
+    }
+
     #[test]
     #[ignore = "requires the saved isolated native compute benchmark results"]
     fn verify_native_geometry_masks_and_filtered_ply() {

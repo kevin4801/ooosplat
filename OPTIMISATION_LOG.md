@@ -198,3 +198,23 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
 - **PSNR gate (#18):** 15k held-out PSNR 32.809 (v6 dataset) vs 32.787 (v7 dataset), −0.022 dB; SSIM 0.93226 vs
   0.93211. Inside the preset 0.03 dB gate.
 - **Decision:** KEEP.
+
+## OPT-009 — Free-space and vote kernels on all CPU cores (benchmark #19 A)
+- **Problem:** on macOS the geometry-compute GPU path is gated off (Windows/Vulkan only), so free-space maps run on
+  the single-threaded CPU reference: 52.5 s in #18.
+- **Change:** `inference-worker/src/geometry_schedule.rs`. `Cpu::free` (per pixel) and `Cpu::vote` (per Gaussian) run
+  in 4,096-item chunks on all cores through a `par_chunks` helper. Each item does exactly the same work in the same
+  order.
+- **Check:** new ignored replay test `replay_cpu_free_space_and_votes` on #18's project. ABAB: free space
+  62.4 → 35.0 s (−44%). All 904 maps and `votes.bin` were byte-identical in every run. Votes did not change (their time is
+  elsewhere). `cargo test --lib` 1215 passed.
+- **Decision:** KEEP.
+
+## EXP — Pipeline the MoGe-2 worker (benchmark #19 B): REJECTED
+- Prefetch/decode, inference and write/publish on three threads. Maps byte-identical (150/150).
+- No gain (96.5 vs 96.2 s per 150 images): only about 35 ms per image is outside inference. One pipelined run
+  stalled 942 s with no cause found. The code was reverted; the diff is in `bench-work/rejected-moge-pipeline/`.
+
+## EXP — Brush orientation loss on alternate steps (benchmark #19 C, patch 0004): REJECTED
+- ABAB at the cap: 0.1349 / 0.1642 s/step every step vs 0.1453 / 0.1642 alternating. No speed-up, so no quality run.
+  The patch is kept in `scripts/patches/ooobrush/rejected/`.

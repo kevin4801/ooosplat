@@ -685,30 +685,32 @@ impl Kernel for Cpu {
         cancel: &CancellationToken,
     ) -> Result<()> {
         let cos = c::free_cosines();
-        for (k, s) in t.state.iter_mut().enumerate() {
-            if k % 4096 == 0 {
-                c::cancelled(cancel)?
-            }
-            if *s == 255 || !t.grid.valid[k] {
-                continue;
-            }
-            let mut mask = t.mask;
-            while mask != 0 {
-                let j = mask.trailing_zeros() as usize;
-                mask &= mask - 1;
-                let id = ids[j];
-                match c::free_pair(
-                    &v[t.id], t.grid, cal[t.id], &v[id], &grids[j], cal[id], k, cos,
-                ) {
-                    c::FreeVote::Unknown => {}
-                    c::FreeVote::Support => *s = (*s + 1).min(2),
-                    c::FreeVote::Conflict => {
-                        *s = 255;
-                        break;
+        let grid = t.grid;
+        // Mac-Splat: pixels are independent (each reads only its own state and the shared grids), so split them
+        // across cores. Every pixel still visits the same neighbours in the same order: the result is identical.
+        par_chunks(t.state, cancel, |offset, chunk| {
+            for (n, s) in chunk.iter_mut().enumerate() {
+                let k = offset + n;
+                if *s == 255 || !grid.valid[k] {
+                    continue;
+                }
+                let mut mask = t.mask;
+                while mask != 0 {
+                    let j = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    let id = ids[j];
+                    match c::free_pair(&v[t.id], grid, cal[t.id], &v[id], &grids[j], cal[id], k, cos) {
+                        c::FreeVote::Unknown => {}
+                        c::FreeVote::Support => *s = (*s + 1).min(2),
+                        c::FreeVote::Conflict => {
+                            *s = 255;
+                            break;
+                        }
                     }
                 }
             }
-        }
+        })?;
+        c::cancelled(cancel)?;
         Ok(())
     }
     fn upload_depth(
@@ -730,27 +732,60 @@ impl Kernel for Cpu {
         mask: u32,
         cancel: &CancellationToken,
     ) -> Result<Vec<[u32; 2]>> {
-        let mut out = vec![];
-        for (p, g) in points.iter().enumerate() {
-            if p % 256 == 0 {
-                c::cancelled(cancel)?
-            }
-            let mut bits = mask;
-            let mut hits = [0; 2];
-            while bits != 0 {
-                let j = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let id = ids[j];
-                match c::classify(g, &views[id], &depths[j], cal[id]) {
-                    c::Vote::Empty => hits[0] |= 1 << j,
-                    c::Vote::Surface => hits[1] |= 1 << j,
-                    _ => {}
+        // Mac-Splat: Gaussians are classified independently; split them across cores (identical output).
+        let mut out = vec![[0u32; 2]; points.len()];
+        par_chunks(&mut out, cancel, |offset, chunk| {
+            for (n, hits) in chunk.iter_mut().enumerate() {
+                let g = &points[offset + n];
+                let mut bits = mask;
+                while bits != 0 {
+                    let j = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let id = ids[j];
+                    match c::classify(g, &views[id], &depths[j], cal[id]) {
+                        c::Vote::Empty => hits[0] |= 1 << j,
+                        c::Vote::Surface => hits[1] |= 1 << j,
+                        _ => {}
+                    }
                 }
             }
-            out.push(hits)
-        }
+        })?;
+        c::cancelled(cancel)?;
         Ok(out)
     }
+}
+
+/// Run `work(offset, chunk)` over contiguous chunks of `data` on all cores. Chunks are small enough to check
+/// cancellation often; a cancelled run stops early and the caller reports the cancellation.
+fn par_chunks<T: Send>(
+    data: &mut [T],
+    cancel: &CancellationToken,
+    work: impl Fn(usize, &mut [T]) + Sync,
+) -> Result<()> {
+    const CHUNK: usize = 4096;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(data.len().div_ceil(CHUNK)).max(1);
+    if threads == 1 {
+        for (i, chunk) in data.chunks_mut(CHUNK).enumerate() {
+            c::cancelled(cancel)?;
+            work(i * CHUNK, chunk);
+        }
+        return Ok(());
+    }
+    let chunks = std::sync::Mutex::new(data.chunks_mut(CHUNK).enumerate());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let Some((i, chunk)) = chunks.lock().unwrap_or_else(|e| e.into_inner()).next() else {
+                    return;
+                };
+                work(i * CHUNK, chunk);
+            });
+        }
+    });
+    Ok(())
 }
 pub fn free(
     scene: &Scene,

@@ -32,6 +32,7 @@ Statuses: NOT STARTED · IN PROGRESS · PASS · FAIL · BLOCKED · NOT VERIFIED
 | 024 | Brush: alternate depth-distortion and free-space losses (OPT-007) | PASS | scripts/patches/ooobrush/0003-alternate-geometry-losses.patch, README | brush-train 15/15; ABAB at cap; 15k eval | −14.9% s/step at cap; PSNR 32.829 vs 32.820 (#15) |
 | 025 | Mapper BA policy v7: ratio 1.50 + 2 global refinements (OPT-008) | PASS (replay, E2E #18, PSNR gate) | src-tauri/src/pipeline/ba_policy.rs, engines/colmap.rs, Cargo.toml, tasks/tests.rs, pipeline/sfm_native_replay.rs | ba_policy unit test; cargo --lib 1215/0 | mapper 1,286 → 864 s on replay (#17); in app 1,230 → 898 s, PSNR −0.022 dB (#18) |
 | 026 | E2E with OPT-006b + OPT-007 + OPT-008 (benchmark #18) | PASS | — | 904/904, poses within 0.067° of #14; 15k PSNR 32.787 vs 32.809 | total 5,037.6 → 4,283.6 s (−15.0%; −55.5% vs official) |
+| 027 | Free-space and vote CPU kernels on all cores (OPT-009); MoGe pipelining and orientation alternation rejected | PASS | src-tauri/inference-worker/src/geometry_schedule.rs, src-tauri/src/pipeline/geometry_compute.rs (replay test), scripts/patches/ooobrush/rejected/0004 | replay outputs byte-identical (ABAB); cargo --lib 1215/0 | free space 62.4 → 35.0 s on replay (#19) |
 | 012 | FFmpeg optimisation | NOT STARTED | | | |
 | 013 | Intelligent frame selection | NOT STARTED | | | |
 | 014 | Hardware detection | NOT STARTED | | | |
