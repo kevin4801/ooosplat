@@ -8,7 +8,11 @@ import { spawnSync } from "node:child_process";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = path.join(repo, ".cache", "geometry-dev");
-const modelHash = "bbf14e07a30f11e69d36ab861590123f5598ababcbc8946a063eb4a966f35a21";
+// Mac-Splat: on macOS the worker pins the mixed-fp16 conversion made by `inference-bundle.py prepare`
+// (.cache/inference-bundle/converted/<sha>/model.onnx); other platforms use the official export.
+const modelHash = process.platform === "darwin"
+  ? "23a70bd4e45bd5a00f86bce3dbba8ea5fc2d324fc0fd5980f9ed8a151e08ce51"
+  : "bbf14e07a30f11e69d36ab861590123f5598ababcbc8946a063eb4a966f35a21";
 async function asset(file) {
   const absolute = await realpath(file);
   if (!(await stat(absolute)).isFile()) throw new Error("Resource must be a file");

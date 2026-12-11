@@ -20,6 +20,12 @@ use std::{
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MOGE2_MODEL_ID: &str = "moge2-vitb-normal";
+/// Mac-Splat: macOS ships the mixed-precision (fp16) conversion of the official graph, made at bundle time by
+/// `scripts/moge2-mixed-fp16.py` and pinned in `engines/inference-runtime.json` (`conversions`). It is about 20% faster
+/// on WebGPU/Metal, and its maps stay within 0.53% median depth and 0.45° normals of the official graph (benchmark #25).
+#[cfg(target_os = "macos")]
+pub const MOGE2_SHA256: &str = "23a70bd4e45bd5a00f86bce3dbba8ea5fc2d324fc0fd5980f9ed8a151e08ce51";
+#[cfg(not(target_os = "macos"))]
 pub const MOGE2_SHA256: &str = "bbf14e07a30f11e69d36ab861590123f5598ababcbc8946a063eb4a966f35a21";
 pub const MOGE2_ENCODING_VERSION: u32 = 1;
 pub const MOGE2_MAX_EDGE: u32 = 1064;

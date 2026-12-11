@@ -114,12 +114,73 @@ def load_lock():
         raise ValueError("Unexpected MoGe-2 graph or model provenance")
     if set(lock["platforms"]) != {"windows-x86_64", "linux-x86_64", "macos-aarch64"}:
         raise ValueError("Inference resource locks must cover all installer platforms")
-    for spec in [model, *model["provenance"], *(asset for pack in lock["platforms"].values() for asset in pack.values())]:
+    conversions = lock.get("conversions", {})
+    for target, conversion in conversions.items():
+        if (target not in lock["platforms"] or not re.fullmatch(r"scripts/[a-z0-9-]+\.py", conversion["script"])
+                or not re.fullmatch(r"[a-f0-9]{64}", conversion["scriptSha256"])
+                or not re.fullmatch(r"[a-f0-9]{64}", conversion["output"]["sha256"])
+                or not isinstance(conversion["output"]["size"], int) or not re.fullmatch(r"3\.\d+", conversion["python"])):
+            raise ValueError("Invalid model conversion lock")
+    tools = [tool for conversion in conversions.values() for tool in conversion["tools"]]
+    for spec in [model, *model["provenance"], *tools, *(asset for pack in lock["platforms"].values() for asset in pack.values())]:
         url = urllib.parse.urlparse(spec["url"])
         if (url.scheme != "https" or url.hostname not in {"huggingface.co", "raw.githubusercontent.com", "files.pythonhosted.org"}
                 or not re.fullmatch(r"[a-f0-9]{64}", spec["sha256"]) or not isinstance(spec["size"], int) or spec["size"] <= 0):
             raise ValueError("Unpinned inference download")
     return lock
+
+
+def bundled_model(lock, target):
+    """SHA-256 and size of the graph shipped for a target: the official export, or its pinned conversion."""
+    conversion = lock.get("conversions", {}).get(target)
+    return conversion["output"] if conversion else {k: lock["model"][k] for k in ("sha256", "size")}
+
+
+def model_source(lock, target):
+    source = {k: lock["model"][k] for k in ("revision", "url", "sha256", "originalWeights")}
+    conversion = lock.get("conversions", {}).get(target)
+    if conversion:
+        source["conversion"] = {"script": conversion["script"], "scriptSha256": conversion["scriptSha256"],
+                                "tools": {t["url"].rsplit("/", 1)[1]: t["sha256"] for t in conversion["tools"]},
+                                "output": conversion["output"]}
+    return source
+
+
+def convert_model(lock, target, model):
+    """Mac-Splat: derive the target's graph from the official export with a pinned, byte-deterministic script.
+
+    The converter runs in a throwaway venv built only from hash-pinned wheels (--no-index); the result must match the
+    pinned SHA-256. Neither the tools nor the venv enter the bundle.
+    """
+    conversion = lock["conversions"][target]
+    output = conversion["output"]
+    directory = CACHE / "converted" / output["sha256"]
+    result = directory / "model.onnx"
+    if result.exists():
+        verify_download(result, output)
+        return result
+    script = WORKSPACE / conversion["script"]
+    if digest(script) != conversion["scriptSha256"]:
+        raise ValueError(f"Model conversion script differs from the lock: {conversion['script']}")
+    if f"{sys.version_info.major}.{sys.version_info.minor}" != conversion["python"]:
+        raise ValueError(f"Model conversion needs Python {conversion['python']} (the pinned wheels are built for it)")
+    wheels = [download(spec) for spec in conversion["tools"]]
+    directory.mkdir(parents=True, exist_ok=True)
+    venv = Path(tempfile.mkdtemp(prefix="convert-", dir=CACHE))
+    partial = directory / f"model.onnx.partial-{uuid.uuid4().hex}"
+    try:
+        print(f"Converting {lock['model']['id']} with {conversion['script']}", flush=True)
+        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+        python = venv / "bin" / "python"
+        subprocess.run([str(python), "-m", "pip", "install", "--quiet", "--no-index", "--no-deps",
+                        "--disable-pip-version-check", *map(str, wheels)], check=True)
+        subprocess.run([str(python), "-I", str(script), str(model), str(partial)], check=True)
+        verify_download(partial, output)
+        os.replace(partial, result)
+    finally:
+        partial.unlink(missing_ok=True)
+        safe_remove_generated(venv, CACHE)
+    return result
 
 
 def verify_download(path, spec):
@@ -273,7 +334,7 @@ def verify_pack(root, lock, target, compare_with=None):
             or manifest.get("brushSha256") != brush_identity(target) or manifest.get("cuda") or manifest.get("directml")
             or manifest.get("geometryComputeProtocol") != 3):
         raise ValueError("Invalid installed inference runtime identity")
-    expected_graph = {"path": "models/moge2-vitb-normal/model.onnx", "sha256": lock["model"]["sha256"]}
+    expected_graph = {"path": "models/moge2-vitb-normal/model.onnx", "sha256": bundled_model(lock, target)["sha256"]}
     if manifest["models"] != {lock["model"]["id"]: {"graphs": {"geometry": expected_graph}}}:
         raise ValueError("Unexpected bundled model")
     webgpu = manifest["webgpu"]
@@ -286,13 +347,13 @@ def verify_pack(root, lock, target, compare_with=None):
     for item in [manifest["worker"], manifest["runtime"], webgpu["plugin"], expected_graph, *manifest["runtimeLibraries"]]:
         if digest(owned_file(root, item["path"])) != item["sha256"]:
             raise ValueError(f"Bundled inference checksum mismatch: {item['path']}")
-    if owned_file(root, expected_graph["path"]).stat().st_size != lock["model"]["size"]:
+    if owned_file(root, expected_graph["path"]).stat().st_size != bundled_model(lock, target)["size"]:
         raise ValueError("Bundled model size mismatch")
     if target == host_platform() and sys.platform != "win32" and not os.access(owned_file(root, manifest["worker"]["path"]), os.X_OK):
         raise ValueError("Installed inference worker is not executable")
     if (meta.get("schemaVersion") != 1 or meta.get("platform") != target or meta.get("lockSha256") != digest(LOCK_PATH)
             or meta.get("archives") != {role: spec["sha256"] for role, spec in lock["platforms"][target].items()}
-            or meta.get("modelSource") != {k: lock["model"][k] for k in ("revision", "url", "sha256", "originalWeights")}
+            or meta.get("modelSource") != model_source(lock, target)
             or meta.get("runtimeSources") != lock["platforms"][target]):
         raise ValueError("Invalid inference build provenance")
     licenses = {spec["name"]: spec["sha256"] for spec in lock["model"]["provenance"]}
@@ -376,6 +437,8 @@ def prepare(lock, target, model_file):
         raise ValueError("The worker must be packaged on its native target platform")
     policy = NATIVE[target]
     archives, model, provenance = fetch_resources(lock, target, model_file)
+    if target in lock.get("conversions", {}):
+        model = convert_model(lock, target, model)
     if digest(brush_path(target)) != brush_identity(target):
         raise ValueError("The bundled Brush runtime does not match the inference pack")
     manifest = str(WORKSPACE / "src-tauri/Cargo.toml")
@@ -420,7 +483,7 @@ def prepare(lock, target, model_file):
         json_write(stage / "resources.json", config)
         json_write(stage / "BUILD-INFO.json", {"schemaVersion": 1, "platform": target, "lockSha256": digest(LOCK_PATH),
                    "archives": {role: spec["sha256"] for role, spec in lock["platforms"][target].items()},
-                   "modelSource": {k: lock["model"][k] for k in ("revision", "url", "sha256", "originalWeights")},
+                   "modelSource": model_source(lock, target),
                    "runtimeSources": lock["platforms"][target],
                    "licenses": {file.name: digest(file) for file in (stage / "licenses").iterdir()}})
         # mkdtemp itself is private (0700); packaged directories must remain
@@ -602,7 +665,7 @@ def smoke(root, lock, target, cli=None, gpu_name=None, sample=None):
     runtime = owned_file(root, manifest["runtime"]["path"]).parent
     worker = owned_file(root, manifest["worker"]["path"])
     env = clean_environment(runtime)
-    report = {"platform": target, "manifestSha256": digest(root / "resources.json"), "modelSha256": lock["model"]["sha256"]}
+    report = {"platform": target, "manifestSha256": digest(root / "resources.json"), "modelSha256": bundled_model(lock, target)["sha256"]}
     print(f"Running native inference smoke test in {work}", flush=True)
 
     def execute(kind, index=None, probe=False):
