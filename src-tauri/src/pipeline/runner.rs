@@ -4997,9 +4997,6 @@ impl PipelineRunner {
 
         let backend_label = if acceleration.use_gpu() { "GPU" } else { "CPU" };
         let gpu_index = acceleration.gpu_index();
-        if state.panorama.is_none() && !prepared.has_alpha {
-            self.start_moge_prefetch(paths);
-        }
         if state.features_complete {
             self.events.stage(
                 PipelineStage::ExtractingFeatures,
@@ -5154,6 +5151,10 @@ impl PipelineRunner {
                 prepared.has_alpha,
             )
         };
+        if !state.reconstruction_complete && state.panorama.is_none() && !prepared.has_alpha {
+            // Mac-Splat (#28): overlap MoGe-2 with the mapper (see inputs_runner).
+            self.start_moge_prefetch(paths);
+        }
         if state.reconstruction_complete {
             self.events
                 .stage(PipelineStage::Reconstructing, 1.0, "已复用相机重建检查点");

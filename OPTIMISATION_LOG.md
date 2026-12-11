@@ -278,3 +278,26 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
     ran 8–29% slower than in #21, so the total (4,523 s) is not comparable.
   - 15k PSNR 32.841 vs 32.831 (#21). **PASS.**
 - **Decision:** KEEP. The user approved the trade-off subject to the PSNR gate.
+
+## OPT-012 — MoGe-2 on raw frames beside the COLMAP mapper (benchmarks #26, #27, #28)
+- **Idea:** MoGe-2 needs the undistorted images, so it waited for the mapper while the GPU sat idle. It now runs on the
+  raw frames during mapping (`Moge2Raw`, cache `work/moge-prefetch`). The geometry stage then recovers each depth shift
+  with the raw SIMPLE_RADIAL camera and resamples the maps into the undistorted grid (`rawSource`).
+- **Applies only when:**
+  - there is a single SIMPLE_RADIAL camera with |k| ≤ 0.05;
+  - there is no ERP and no alpha, and depth is enabled;
+  - the raw frames have the camera's size, the focal length is unchanged, and the images were undistorted.
+- Anything else keeps the original path, and a failed prefetch only means the stage computes the maps itself.
+- **Quality (#26, #27):**
+  - Maps: depth 0.76%, normals 2.9° vs the undistorted-input maps.
+  - 15k PSNR: 32.829 (offline) and 32.832 (shipped, #27) vs 32.841. **PASS.**
+- **Placement (#27 → #28):**
+  - During SIFT extraction (CPU), feature extraction ran 2.8× slower (213 → 594 s). The worker uses ≈ 1.6 cores, on a
+    fanless machine.
+  - Starting when the mapper starts instead: extraction 206 s; prefetch 904 frames in 494 s; mapper 922 s vs 857 s
+    (#25, ≈ +65 s, within run variance).
+- **E2E (#28):**
+  - MoGe + calibration + free space 635 → 134 s.
+  - Wall 4,532 → 3,690 s. About 430 s of that is attributable; Brush also ran 380 s faster because the machine was
+    cooler (thermal, not this change).
+- **Decision:** KEEP. The user chose this option; the PSNR gate passed.

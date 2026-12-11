@@ -1875,6 +1875,11 @@ impl PipelineRunner {
                     connection_validated = false;
                     rebuilt_work = true;
                     if !state.reconstruction_complete {
+                        // Mac-Splat (#27/#28): MoGe-2 on the raw frames while the mapper runs. Not during SIFT
+                        // extraction (it slowed that by 2.8x on a fanless M5) or matching (Metal matcher).
+                        if state.panorama.is_none() && legacy_source_alpha_channel(&state) != Some(true) {
+                            self.start_moge_prefetch(paths);
+                        }
                         loop {
                             let base = paths.colmap.join("base-model");
                             let incremental = execution_plan_is_incremental(&checkpoint);
@@ -2935,10 +2940,6 @@ impl PipelineRunner {
         c: &mut InputCheckpoint,
         accel: &crate::engines::ColmapAccelerationStatus,
     ) -> Result<()> {
-        // Mac-Splat (#27): MoGe-2 on the raw frames while COLMAP uses the CPU.
-        if state.panorama.is_none() && legacy_source_alpha_channel(state) != Some(true) {
-            self.start_moge_prefetch(paths);
-        }
         if state.features_complete {
             return Ok(());
         }
