@@ -1187,6 +1187,80 @@ mod tests {
         println!("votes_ms={} maximum={maximum:?} outputs={:?}", start.elapsed().as_millis(), digest(&out.join("votes")));
     }
 
+    /// Mac-Splat benchmark #26: redo depth calibration and free space for a copied training dataset whose
+    /// depths/normals were replaced, writing `depth-calibration.json` and `free-space/` the way the app does, so Brush can
+    /// be trained on substituted MoGe maps. Validate first on an unmodified copy (outputs must match the source).
+    #[test]
+    #[ignore = "read-only source project and a writable dataset copy required"]
+    fn replay_geometry_preparation() {
+        let source = PathBuf::from(std::env::var_os("OOOSPLAT_GEOMETRY_PREP_SOURCE").unwrap());
+        let dataset = PathBuf::from(std::env::var_os("OOOSPLAT_GEOMETRY_PREP_DATASET").unwrap());
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(source.join("state.json")).unwrap()).unwrap();
+        let checkpoint: supervision::GeometryCheckpoint =
+            serde_json::from_value(state["brushTraining"]["geometry"].clone()).unwrap();
+        let prepared = checkpoint.prepared.unwrap();
+        let model =
+            crate::reconstruction::direct_input::read_model(&dataset.join("sparse/0")).unwrap();
+        let views = geometry::views(&model).unwrap();
+        let token = tokio_util::sync::CancellationToken::new();
+        let start = std::time::Instant::now();
+        let cal = geometry::calibrate(&model, &views, &dataset, None, &token).unwrap();
+        println!(
+            "calibration views={} reliable={} ms={}",
+            cal.len(),
+            cal.values().filter(|c| c.confidence >= 0.4).count(),
+            start.elapsed().as_millis()
+        );
+        let mut raster = views.clone();
+        for view in &mut raster {
+            let c = &mut view.camera;
+            let (w, h) = crate::pipeline::splat_budget::training_raster_dimensions(
+                &dataset.join("images").join(&view.name),
+                (c.width, c.height),
+                prepared.max_resolution,
+                &token,
+            )
+            .unwrap();
+            let (sx, sy) = (w as f64 / c.width as f64, h as f64 / c.height as f64);
+            c.width = w;
+            c.height = h;
+            c.fx *= sx;
+            c.cx *= sx;
+            c.fy *= sy;
+            c.cy *= sy;
+        }
+        let free = dataset.join("free-space.replay");
+        std::fs::create_dir(&free).unwrap();
+        let start = std::time::Instant::now();
+        let mut stats = job::Stats::default();
+        inference::geometry_schedule::free(
+            &inference::geometry_schedule::Scene {
+                activity: None,
+                views: &raster,
+                cal: &cal,
+                dataset: &dataset,
+                policy: Some(inference::geometry_schedule::Policy::Bounded64V2),
+            },
+            &free,
+            &mut inference::geometry_schedule::Cpu,
+            &token,
+            |_, _| {},
+            &mut stats,
+        )
+        .unwrap();
+        println!("free_space ms={}", start.elapsed().as_millis());
+        std::fs::remove_dir_all(dataset.join("free-space")).unwrap();
+        std::fs::rename(&free, dataset.join("free-space")).unwrap();
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(crate::project::manager::atomic_write_json(
+                &dataset.join("depth-calibration.json"),
+                &cal,
+            ))
+            .unwrap();
+    }
+
     #[test]
     #[ignore = "requires the saved isolated native compute benchmark results"]
     fn verify_native_geometry_masks_and_filtered_ply() {
