@@ -230,3 +230,11 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
 - **E2E (#21):** mapper 898.6 → 664.9 s; total 4,293.0 → 4,078.4 s (−5.0%); poses within 0.050° of #20.
 - **PSNR gate:** 15k held-out PSNR 32.831 (v8) vs 32.787 (v7) and 32.809 (v6); SSIM 0.93249.
 - **Decision:** KEEP.
+
+## EXP — Brush per-step cost at the cap; selective Adam upper bound (benchmark #22): NO CHANGE
+- 78% of Brush time in E2E #21 is spent at the splat cap (~0.161 s/step from step ~4,500).
+- The CubeCL profile lumps neighbouring kernels on Metal (also with `CUBECL_WGPU_MAX_TASKS=1`), and `xctrace` only
+  times command buffers, so there is no trustworthy per-kernel breakdown.
+- Skipping the whole SH Adam step (debug build): 0.1819 → 0.1931 s/step, no gain. Selective Adam is rejected unbuilt.
+- The rasteriser already has opacity-aware extents, the StopThePop tile test and per-splat atomics.
+- Remaining levers (splat budget, steps, resolution) trade quality and need a user decision.
