@@ -868,11 +868,9 @@ impl PipelineRunner {
         self
     }
 
-/// Mac-Splat (#27): start the MoGe-2 raw-frame prefetch beside COLMAP when geometry assistance was admitted.
+/// Mac-Splat (#27): start the MoGe-2 raw-frame prefetch beside COLMAP (it decides itself whether it applies).
     fn start_moge_prefetch(&self, paths: &ProjectPaths) {
-        let Some(route) = self.geometry_admission.clone() else {
-            return;
-        };
+        let (route, hardware) = (self.geometry_admission.clone(), self.resolved_hardware());
         let mut slot = self.moge_prefetch.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
             return;
@@ -885,14 +883,17 @@ impl PipelineRunner {
             self.process_manager.child_token(),
         );
         *slot = Some(tokio::spawn(async move {
-            if let Err(error) =
-                super::moge_prefetch::run(route, brush, project, frames, logs.clone(), cancel).await
+            let reason = match super::moge_prefetch::run(route, hardware, brush, project, frames, logs.clone(), cancel)
+                .await
             {
-                super::geometry_supervision::log(
-                    &logs.join("geometry.log"),
-                    format!("MoGe-2 raw-frame prefetch skipped: {error}"),
-                );
-            }
+                Ok(None) => return,
+                Ok(Some(reason)) => reason.to_owned(),
+                Err(error) => error.to_string(),
+            };
+            super::geometry_supervision::log(
+                &logs.join("geometry.log"),
+                format!("MoGe-2 raw-frame prefetch skipped: {reason}"),
+            );
         }));
     }
 

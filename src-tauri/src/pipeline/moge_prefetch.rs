@@ -99,26 +99,62 @@ pub(crate) async fn raw_source(
     }))
 }
 
-/// Run `Moge2Raw` over every extracted frame on the admitted WebGPU device. CPU inference is skipped because it
+/// Run `Moge2Raw` over every extracted frame on the GPU the geometry stage will use: the admitted route, or (as the
+/// stage does without one) the bundled adapter qualified for the resolved hardware. CPU inference is skipped because it
 /// would compete with COLMAP. The worker runs under its own process manager so that COLMAP's exclusive-engine checks
-/// do not see it, and it is cancelled with the task.
+/// do not see it, and it is cancelled with the task. Returns why it did nothing, if it did nothing.
 pub(crate) async fn run(
-    route: Route,
+    route: Option<Route>,
+    hardware: Option<crate::engines::gpu_selection::ResolvedHardwarePlan>,
     brush: PathBuf,
     project: PathBuf,
     frames: PathBuf,
     logs: PathBuf,
     cancel: CancellationToken,
-) -> Result<()> {
-    if !matches!(route.device, inference::Device::WebGpu { .. }) {
-        return Ok(());
-    }
+) -> Result<Option<&'static str>> {
     let started = std::time::Instant::now();
     let manifest = supervision::local_manifest(&brush)
         .ok_or_else(|| geometry::invalid("MoGe-2 resources not configured"))?
         .canonicalize()?;
-    if supervision::hash(&manifest, &cancel).await? != route.resource_sha256 {
-        return Err(geometry::invalid("MoGe-2 resources changed since admission"));
+    let resource_sha256 = supervision::hash(&manifest, &cancel).await?;
+    let process = ProcessManager::new().with_output_capture_limit(64 * 1024);
+    let watcher = {
+        let (process, cancel) = (process.clone(), cancel.clone());
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            process.cancel();
+        })
+    };
+    let _watcher = AbortOnDrop(watcher);
+    let (device, expected_adapter) = match route {
+        Some(route) => {
+            if route.resource_sha256 != resource_sha256 {
+                return Err(geometry::invalid("MoGe-2 resources changed since admission"));
+            }
+            (route.device, route.expected_adapter)
+        }
+        None => {
+            let Some(hardware) = hardware.filter(|h| {
+                h.selection_confidence != crate::engines::gpu_selection::SelectionConfidence::Ordered
+            }) else {
+                return Ok(Some("no confirmed GPU"));
+            };
+            let resources = supervision::read_resource_manifest(&manifest).map_err(supervision::inference_error)?;
+            if !resources.bundled || !resources.webgpu.as_ref().is_some_and(|p| p.auto_bind) {
+                return Ok(Some("no bundled WebGPU pack"));
+            }
+            match supervision::qualify_bundled_adapter(&manifest, &resources, &hardware.device_name, &process, &logs)
+                .await?
+            {
+                supervision::ProbeResult::Qualified(index) => {
+                    (inference::Device::WebGpu { index }, Some(hardware.device_name))
+                }
+                _ => return Ok(Some("GPU not qualified")),
+            }
+        }
+    };
+    if !matches!(device, inference::Device::WebGpu { .. }) {
+        return Ok(Some("CPU inference"));
     }
     let (worker, runtime, plugin_dir, bundled) = supervision::worker_runtime(&manifest).await?;
     let dir = frames.clone();
@@ -157,10 +193,10 @@ pub(crate) async fn run(
         version: inference::PROTOCOL_VERSION,
         job_id: uuid::Uuid::new_v4().to_string(),
         resource_manifest: manifest,
-        resource_sha256: route.resource_sha256.clone(),
+        resource_sha256,
         model_id: inference::MOGE2_MODEL_ID.into(),
-        device: route.device,
-        expected_adapter: route.expected_adapter.clone(),
+        device,
+        expected_adapter,
         input_root: frames,
         output_root: cache.clone(),
         model: inference::ModelRequest::Moge2Raw { frames: list, width, height },
@@ -173,14 +209,6 @@ pub(crate) async fn run(
     let job = cache.join(format!("request-{}.json", request.job_id));
     crate::project::manager::atomic_write_json(&job, &request).await?;
     let environment = supervision::inference_environment(&runtime, plugin_dir, bundled)?;
-    let process = ProcessManager::new().with_output_capture_limit(64 * 1024);
-    let watcher = {
-        let (process, cancel) = (process.clone(), cancel.clone());
-        tokio::spawn(async move {
-            cancel.cancelled().await;
-            process.cancel();
-        })
-    };
     let output = process
         .run_with_environment(
             ProcessSpec {
@@ -197,7 +225,6 @@ pub(crate) async fn run(
             &environment,
         )
         .await;
-    watcher.abort();
     let output = output?;
     supervision::log(
         &logs.join("geometry.log"),
@@ -210,5 +237,13 @@ pub(crate) async fn run(
     if !output.success {
         return Err(geometry::invalid("MoGe-2 raw-frame prefetch failed"));
     }
-    Ok(())
+    Ok(None)
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
