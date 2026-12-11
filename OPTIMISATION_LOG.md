@@ -218,3 +218,15 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
 ## EXP — Brush orientation loss on alternate steps (benchmark #19 C, patch 0004): REJECTED
 - ABAB at the cap: 0.1349 / 0.1642 s/step every step vs 0.1453 / 0.1642 alternating. No speed-up, so no quality run.
   The patch is kept in `scripts/patches/ooobrush/rejected/`.
+
+## OPT-010 — One local-BA refinement pass per image (BA policy v8, benchmark #21)
+- **Problem:** after v7 the mapper still took about 880 s. Only 395 s was global BA; the rest was per-image registration,
+  triangulation and local BA, which COLMAP repeats up to twice while observations keep changing.
+- **Change:** `pipeline/ba_policy.rs` `VERSION` 8 with `local_max_refinements(Some(8)) = "1"`; `engines/colmap.rs` appends
+  `--Mapper.ba_local_max_refinements 1`; default feature `sfm-ba-150-pruned-fast-local-default`. Saved v1–v7 tasks keep
+  their own flags. `cargo test --lib` 1215 passed.
+- **Replay (#21):** mapper 864.1 → 650.9 s (−24.7%); 904/904; reprojection error 0.5305 → 0.5290 px; poses within 0.022°.
+  Rejected in the same round: multithreading threshold 5000 (+4.8%, identical output) and global ratio 2.0 (+131%).
+- **E2E (#21):** mapper 898.6 → 664.9 s; total 4,293.0 → 4,078.4 s (−5.0%); poses within 0.050° of #20.
+- **PSNR gate:** 15k held-out PSNR 32.831 (v8) vs 32.787 (v7) and 32.809 (v6); SSIM 0.93249.
+- **Decision:** KEEP.

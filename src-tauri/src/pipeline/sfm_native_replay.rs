@@ -70,7 +70,7 @@ async fn sfm_speed_native_panorama_policy() {
     })).unwrap();
     state.inputs = Some(c.clone());
     let shipping = crate::pipeline::ba_policy::VERSION;
-    assert_eq!(shipping, 7);
+    assert_eq!(shipping, 8);
     let mut results = vec![];
     for version in [4, 5, shipping] {
         let mut paths =
