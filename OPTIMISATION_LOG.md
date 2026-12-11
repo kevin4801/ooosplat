@@ -238,3 +238,25 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
 - Skipping the whole SH Adam step (debug build): 0.1819 → 0.1931 s/step, no gain. Selective Adam is rejected unbuilt.
 - The rasteriser already has opacity-aware extents, the StopThePop tile test and per-splat atomics.
 - Remaining levers (splat budget, steps, resolution) trade quality and need a user decision.
+
+## EXP — Brush splat budget vs time and quality (benchmark #23): NOT ADOPTED (user decision)
+- 15k steps, res 1873, held-out eval every 8th image, #21 dataset, shipped pin.
+- Results per cap:
+
+  | Cap | Brush time | 15k PSNR |
+  |---|---:|---:|
+  | 844,255 (app) | 2,170 s | 32.392 |
+  | 633,191 | 1,940 s | 31.893 |
+  | 422,128 | 1,704 s | 31.049 |
+
+- About −11% Brush time per −25% of the cap, at a cost of ~0.5 dB. No change; a quality trade-off is for the user to decide.
+
+## EXP — MoGe-2 static/fp16/CoreML (benchmark #24): NOT ADOPTED
+- **Static shapes + Slice/Concat pad rewrite:** output-identical in the worker; about −2.5% speed, within noise.
+- **CoreML EP:** fp32 runs on the CPU (~1 s/image); fp16 on the ANE takes 931 ms/image (slower than WebGPU). REJECTED.
+- **WebGPU fp16:** 425–434 vs 586–630 ms/image.
+  - With all ops in fp16, depth differs by 0.54% median and 17% p99, normals by 1.1°.
+  - Keeping LayerNorm/Softmax/Exp/Erf in fp32 (`make_fp16m.py`), at the same speed: depth 0.53% median / 2.0% p99,
+    normals 0.45° (noise floor).
+  - The residual comes from the encoder matmuls.
+- Mixed fp16 would cut MoGe time by about 27% (~−150 s per project); it needs the user's decision and a PSNR gate.
