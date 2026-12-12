@@ -321,6 +321,9 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
   - New geometry gate (`next-session-plan/benchmarks/depth_vs_sparse.py`): Brush `export-depth` vs the COLMAP sparse
     points. Pin: median 2.151 / 2.147%, floaters (>10% in front) 0.683 / 0.682%. P3: 2.151%, 0.690%. P4: 2.177%,
     0.749%.
-- **Decision:** ADOPT P3. P4 is REJECTED because it adds ~10% floaters (never trade quality for speed).
+- **Decision:** ADOPT P3. P4 was first rejected for ~10% more floaters.
+- **Correction (#36):** the P4 repeat gave 0.680% floaters, the same as the pin, so the first result was noise (±0.035
+  points run to run). P3, P4, D3F6 and D6F3 are all equal in quality, and the choice is made by speed (#37). The geometry
+  gate now needs ≥ 2 runs per arm.
 - **Expected E2E:** ≈ −150 s; NOT VERIFIED until the next E2E.
 
