@@ -1,0 +1,28 @@
+diff --git a/crates/brush-train/src/geometry.rs b/crates/brush-train/src/geometry.rs
+index 3cf0e03..5ab7b1b 100644
+--- a/crates/brush-train/src/geometry.rs
++++ b/crates/brush-train/src/geometry.rs
+@@ -101,10 +101,19 @@ impl GeometryStep {
+         if every_step || distortion <= 0.0 || free_space <= 0.0 {
+             return (distortion, free_space);
+         }
+-        if self.step_count % 2 == 0 {
+-            (distortion * 2.0, 0.0)
+-        } else {
+-            (0.0, free_space * 2.0)
++        // Mac-Splat (patch 0005): `MACSPLAT_GEOMETRY_PERIOD=P` (P >= 2, default 2) evaluates each loss once every P
++        // steps at P times its weight (distortion on phase 0, free space on phase 1, neither otherwise), so the expected
++        // loss is unchanged and only 2 of every P steps render geometry. P = 2 is the shipped alternation.
++        let period = std::env::var("MACSPLAT_GEOMETRY_PERIOD")
++            .ok()
++            .and_then(|v| v.parse::<u32>().ok())
++            .filter(|&p| (2..=16).contains(&p))
++            .unwrap_or(2);
++        let scale = period as f32;
++        match self.step_count % period {
++            0 => (distortion * scale, 0.0),
++            1 => (0.0, free_space * scale),
++            _ => (0.0, 0.0),
+         }
+     }
+ 

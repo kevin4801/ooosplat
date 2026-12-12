@@ -309,3 +309,18 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
   - #31: background QoS for the prefetch is NOT ADOPTED. The mapper ran 699 s alone, 932 s with the prefetch and
     899 s with the prefetch at background QoS, and the prefetch took 480 → 666 s. The slowdown comes from shared SoC
     power and bandwidth, not CPU scheduling.
+
+## OPT-013 — Brush geometry losses once every 3 steps (patch 0005; benchmarks #32, #33)
+- **Idea:** generalise patch 0003's alternation to a period. Distortion runs on step%3 == 0 and free space on
+  step%3 == 1, each at 3× weight; steps with step%3 == 2 render no geometry. The expected loss is unchanged.
+- **Speed (#32, ABAB at the cap):**
+  - Pin 0.1730 s/step; P3 0.1585 (−8.4%); P4 0.1503 (−13.1%).
+  - The new shipped pin `99b4a5e7…` measured 0.1592.
+- **Quality (#33):**
+  - 15k held-out PSNR: P3 32.853, P4 32.816, pin 32.796 (today) / 32.832 (#27).
+  - New geometry gate (`next-session-plan/benchmarks/depth_vs_sparse.py`): Brush `export-depth` vs the COLMAP sparse
+    points. Pin: median 2.151 / 2.147%, floaters (>10% in front) 0.683 / 0.682%. P3: 2.151%, 0.690%. P4: 2.177%,
+    0.749%.
+- **Decision:** ADOPT P3. P4 is REJECTED because it adds ~10% floaters (never trade quality for speed).
+- **Expected E2E:** ≈ −150 s; NOT VERIFIED until the next E2E.
+
