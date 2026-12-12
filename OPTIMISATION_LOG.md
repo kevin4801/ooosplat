@@ -326,4 +326,10 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
   points run to run). P3, P4, D3F6 and D6F3 are all equal in quality, and the choice is made by speed (#37). The geometry
   gate now needs ≥ 2 runs per arm.
 - **Expected E2E:** ≈ −150 s; NOT VERIFIED until the next E2E.
+- **Update (2026-12-13, user decision): period 4 shipped** (pin `b5a8ae4f…`).
+  - #37 (a one-session interleaved test): P4 −4.1% vs P3 at the cap. Per-loss periods D3F6/D6F3 gave no gain;
+    #35's −14.7% was a cross-session artefact.
+  - #38 adds P3 run 2 and P4 run 3. Means: PSNR P4 32.824 (3 runs) vs P3 32.841 (2) vs old pin 32.814 (2); floaters
+    0.720 / 0.703 / 0.683%; median depth error 2.150 / 2.096 / 2.149%. All are within run-to-run noise (±0.035–0.06
+    points per run).
 

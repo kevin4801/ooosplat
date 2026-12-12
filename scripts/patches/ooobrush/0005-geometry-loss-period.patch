@@ -1,5 +1,5 @@
 diff --git a/crates/brush-train/src/geometry.rs b/crates/brush-train/src/geometry.rs
-index 3cf0e03..ddbaf44 100644
+index 3cf0e03..1a2df46 100644
 --- a/crates/brush-train/src/geometry.rs
 +++ b/crates/brush-train/src/geometry.rs
 @@ -64,6 +64,9 @@ pub(crate) struct GeometryStep {
@@ -7,7 +7,7 @@ index 3cf0e03..ddbaf44 100644
  }
  
 +/// Mac-Splat: steps per depth-distortion / free-space cycle (see `GeometryStep::scheduled_weights`).
-+const GEOMETRY_LOSS_PERIOD: u32 = 3;
++const GEOMETRY_LOSS_PERIOD: u32 = 4;
 +
  impl GeometryStep {
      pub(crate) fn new(
@@ -21,9 +21,9 @@ index 3cf0e03..ddbaf44 100644
 -    /// geometry render instead of two. `MACSPLAT_GEOMETRY_EVERY_STEP=1` restores both losses on every step.
 +    /// Mac-Splat: when both the depth-distortion and free-space losses are active, evaluate each of them once every
 +    /// `GEOMETRY_LOSS_PERIOD` steps at `GEOMETRY_LOSS_PERIOD` times its weight: distortion on phase 0, free space on
-+    /// phase 1, neither on the other phases. The expected loss is unchanged and only 2 of every 3 steps render geometry
-+    /// (benchmarks #32/#33: −8.4% per step at the splat cap; PSNR and depth error vs the COLMAP points unchanged; a
-+    /// period of 4 added floaters). `MACSPLAT_GEOMETRY_EVERY_STEP=1` restores both losses on every step.
++    /// phase 1, neither on the other phases. The expected loss is unchanged and only 2 of every 4 steps render geometry
++    /// (benchmarks #32-#38: about −13% per step at the splat cap vs period 2; 15k PSNR and depth error vs the COLMAP
++    /// points within run-to-run noise over 3 runs). `MACSPLAT_GEOMETRY_EVERY_STEP=1` restores both losses on every step.
      /// Returns the (distortion, free-space) weights to apply on this step.
      fn scheduled_weights(&self, has_free_space: bool) -> (f32, f32) {
          let distortion = self.weights.depth_distortion;
@@ -44,7 +44,7 @@ index 3cf0e03..ddbaf44 100644
          }
      }
  
-@@ -208,19 +215,20 @@ mod geometry_weight_tests {
+@@ -208,19 +215,21 @@ mod geometry_weight_tests {
      }
  
      #[test]
@@ -62,9 +62,10 @@ index 3cf0e03..ddbaf44 100644
 -        assert_eq!(odd.scheduled_weights(true), (0.0, FREE_SPACE_WEIGHT * 2.0));
 +        let at = |step| GeometryStep { weights: w, ..GeometryStep::new(configured, step, &targets) };
 +        let p = GEOMETRY_LOSS_PERIOD as f32;
-+        assert_eq!(GEOMETRY_LOSS_PERIOD, 3);
-+        assert_eq!(at(2001).scheduled_weights(true), (DEPTH_DISTORTION_WEIGHT * p, 0.0));
-+        assert_eq!(at(2002).scheduled_weights(true), (0.0, FREE_SPACE_WEIGHT * p));
++        assert_eq!(GEOMETRY_LOSS_PERIOD, 4);
++        assert_eq!(at(2000).scheduled_weights(true), (DEPTH_DISTORTION_WEIGHT * p, 0.0));
++        assert_eq!(at(2001).scheduled_weights(true), (0.0, FREE_SPACE_WEIGHT * p));
++        assert_eq!(at(2002).scheduled_weights(true), (0.0, 0.0));
 +        assert_eq!(at(2003).scheduled_weights(true), (0.0, 0.0));
 +        assert_eq!(at(2004).scheduled_weights(true), (DEPTH_DISTORTION_WEIGHT * p, 0.0));
          // Without free-space maps, distortion keeps running every step at its normal weight.
