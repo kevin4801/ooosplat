@@ -305,4 +305,7 @@ A fair Brush baseline (a source build without OPT-001/002, or the v2 budget forc
   - Geometry before Brush: 554 → 135 s (−419 s).
   - The mapper slows down while the prefetch runs: 718 → 963 s (+245 s, the same in both pairs). #28's "≤ 65 s"
     compared runs across sessions.
-  - Still KEEP. Next: test whether background QoS for the prefetch avoids the mapper slowdown.
+  - Still KEEP.
+  - #31: background QoS for the prefetch is NOT ADOPTED. The mapper ran 699 s alone, 932 s with the prefetch and
+    899 s with the prefetch at background QoS, and the prefetch took 480 → 666 s. The slowdown comes from shared SoC
+    power and bandwidth, not CPU scheduling.
